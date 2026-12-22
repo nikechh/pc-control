@@ -2,6 +2,7 @@ use std::process::ExitCode;
 
 use pcctl::audio::log::{self, Output};
 use pcctl::audio::{self, wasapi, AudioIo, Event, MirrorOpts};
+use pcctl::hyperx::{Headset, Setting};
 use pcctl::openrgb::{self, Change, Client, Color, Target, DEFAULT_ADDR};
 use pcctl::preset;
 use pcctl::report::{Outcome, Report};
@@ -17,6 +18,11 @@ LIGHTING (through the OpenRGB service):
                                                 Switch to a named mode
     pcctl apply <preset>                        Apply %APPDATA%\\pc-control\\presets\\<preset>.toml
                                                 (or a path to a .toml file)
+
+HEADSET (HyperX Cloud III Wireless):
+    pcctl headset                               Show battery, charging, mute and settings
+    pcctl headset sidetone <off|1-5>            Hear your own voice in the headset
+    pcctl headset auto-off <never|10|20|30>     Power off after this many idle minutes
 
 AUDIO:
     pcctl audio list                            Show output devices (* = default)
@@ -38,6 +44,7 @@ AUDIO:
     pcctl audio autostart --off                 Remove the autostart entry
 
 EXIT CODES:
+    headset:  0 done, 1 error, headset off, or change not confirmed
     lighting: 0 every device applied and verified, 2 some applied, 1 nothing applied
     audio:    0 done or stopped with Ctrl+C, 1 error";
 
@@ -63,12 +70,32 @@ fn run(args: &[&str]) -> Result<u8, String> {
         ["profiles"] => profiles(),
         ["set", target, rest @ ..] => set(target, rest),
         ["apply", name] => apply(name),
+        ["headset"] => headset_status(),
+        ["headset", name, value] => headset_set(name, value),
         ["audio", "list"] => audio_list(),
         ["audio", "mirror", rest @ ..] => audio_mirror(rest),
         ["audio", "stop"] => audio_stop(),
         ["audio", "autostart", rest @ ..] => audio_autostart(rest),
         _ => Err(format!("unrecognized arguments: {}\n\n{USAGE}", args.join(" "))),
     }
+}
+
+fn headset_status() -> Result<u8, String> {
+    let mut headset = Headset::open().map_err(|e| e.to_string())?;
+    print!("{}", headset.status().map_err(|e| e.to_string())?);
+    Ok(0)
+}
+
+fn headset_set(name: &str, value: &str) -> Result<u8, String> {
+    let setting = Setting::parse(name, value).map_err(|e| format!("{e}\n\n{USAGE}"))?;
+    let mut report = Report::default();
+    let outcome = match Headset::open() {
+        Ok(mut headset) => headset.apply(setting),
+        Err(e) => Outcome::Failed(e.to_string()),
+    };
+    report.push("headset", outcome);
+    print!("{report}");
+    Ok(report.exit_code())
 }
 
 fn audio_list() -> Result<u8, String> {

@@ -12,6 +12,7 @@ thiserror = "2"
 toml = { version = "0.8", default-features = false, features = ["parse"] }
 
 [target.'cfg(windows)'.dependencies]
+hidapi = { version = "2.6", default-features = false, features = ["windows-native"] }
 windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Media_Audio",

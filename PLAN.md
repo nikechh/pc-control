@@ -55,6 +55,8 @@ pc-control/
 │   ├── src/
 │   │   ├── lib.rs
 │   │   ├── openrgb.rs  sync std-only SDK client (5A codec, 2A, 6A, 17A)
+│   │   ├── transport.rs  HID reports behind a Transport trait (10A)
+│   │   ├── hyperx.rs   HyperX Cloud III Wireless status + settings (TODOS T2)
 │   │   ├── hidpp.rs    Logitech HID++ 2.0 over a Transport trait (3A, 10A)
 │   │   ├── preset.rs   TOML preset: OpenRGB profile name + mouse settings
 │   │   ├── report.rs   per-device outcome + exit code (3A, 7A)
@@ -71,7 +73,7 @@ pc-control/
 ```
 
 No shared `Device` trait: the devices have no common shape. The only new abstractions are
-`Transport` (`write` / `read_timeout`), which exists so HID++ logic can be tested (10A),
+`Transport` (`write` / `read_timeout`), which exists so HID++ and headset logic can be tested (10A),
 and `AudioIo`, which does the same for the audio mirror's state machine.
 
 ### Data flow
@@ -196,6 +198,9 @@ Threat model: a personal tool on one PC. The main risks are third-party code run
 2. **Mouse:** 8A spike first, then `hidpp.rs` with discovery, DPI, report rate; scripted-transport tests.
 3. **GUI:** Slint window: device list, color picker per zone (throttled), mode dropdown, preset apply; `measure-mem.ps1` within budget.
 4. **Follow-ups** from TODOS.md, in order of value.
+
+**Headset — built 2026-12-22** (TODOS T2, ahead of the mouse): `pcctl headset`, with the
+`Transport` trait that milestone 2 reuses.
 
 **Audio mirror — built 2026-12-22** (outside the milestone order, by request):
 `pcctl audio list | mirror`. Plan, review decisions and results in

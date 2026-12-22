@@ -32,7 +32,13 @@ T5–T8 come from the security review (PLAN.md, section "Security").
   - **Verified on this headset** with a read-only probe: connected, battery 54%, not charging, sidetone off/0, auto-shutdown 20 min. Plain output reports worked; HaloBattery PR #53 notes some Windows dongles need a feature-report fallback, so keep one.
   - Set commands are not verified yet; test them with snapshot/restore (11A).
   Implement it as `pcctl/src/hyperx.rs` on the `Transport` trait, porting the command table (MIT: keep the attribution notice). Same tests as the mouse: scripted fake transport, with hardware tests opt-in (`PCCTL_HW=1`). If a capture is ever needed for an undocumented setting, follow S2: capture only the headset's device address, never type passwords while capturing, use the gitignored `captures/`, and delete afterwards.
-- **Depends on / blocked by:** the `Transport` trait from 10A. (Step 0 check done.)
+- **Result (built 2026-12-22):** `pcctl headset` (battery, charging, mic mute, sidetone, auto-off), `pcctl headset sidetone <off|1-5>`, `pcctl headset auto-off <never|10|20|30>`. Code in `hyperx.rs` + `transport.rs`; 15 scripted tests and 1 opt-in hardware test (`hyperx_hardware`), all passing. Peak private memory ~0.85 MB, nothing stays running. Measured on this headset, and different from the notes above:
+  - A changed setting lands after 0.5–1 s and is then echoed (`66 <set command> <value>`). Until then reads return the **old** value, so `apply` waits for the echo before reading back.
+  - Unchanged or unsupported values get no answer. Accepted: auto-off 0/10/20/30, sidetone volume 0–5. That 0 means "never" is assumed, not observed.
+  - The sidetone on/off command (`0x01`) does nothing here; volume 0 is off.
+  - The dongle can drop a request (seen once, probably with another program asking at the same time), so reads are retried.
+  - Not verified: whether settings survive a headset power cycle, that sidetone is audible, and the headset-off, muted and charging readings on the real device. The feature-report fallback isn't exercised by this dongle.
+- **Depends on / blocked by:** nothing left to build. User step: uninstall NGENUITY, then run `pcctl headset` once more.
 
 ---
 
@@ -66,7 +72,8 @@ T5–T8 come from the security review (PLAN.md, section "Security").
 - **Context:** Verified 2026-10-26: listener bound to `127.0.0.1` only, no firewall rules mention OpenRGB. Run in an admin terminal:
   `New-NetFirewallRule -DisplayName "Block OpenRGB SDK inbound" -Direction Inbound -Protocol TCP -LocalPort 6742 -Action Block`
   Loopback traffic isn't filtered by this rule, so `pcctl` keeps working.
-- **Depends on / blocked by:** nothing; a one-time manual step.
+- **Result:** done; rule confirmed enabled and blocking on 2026-12-22.
+- **Depends on / blocked by:** nothing.
 
 ---
 

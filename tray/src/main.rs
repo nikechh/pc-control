@@ -1,7 +1,7 @@
 //! The one resident process: tray icon, hotkeys, and the audio mirror on a thread.
 //! No Slint in here; clicking the icon starts `pc-control.exe --flyout`, which ends
-//! when it closes. Nothing is polled: the headset is read only while you point at
-//! the icon.
+//! when it closes. Nothing is polled: batteries are read only while you point at the
+//! icon, and two threads wait for the mouse to report something.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::cell::{Cell, RefCell};
@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use pcctl::audio::log::{self, Output};
 use pcctl::audio::{service, wasapi};
+use pcctl::hidpp::Mouse;
 use pcctl::hyperx::Headset;
 use pcctl::openrgb::{Client, DEFAULT_ADDR};
 use pcctl::report::Outcome;
@@ -94,6 +95,7 @@ fn run(start: bool) -> windows::core::Result<()> {
         ICON.set(make_icon()?);
         add_icon(hwnd);
         register_hotkeys(hwnd);
+        pcctl::mouse::watch();
         if start {
             start_mirror();
         }
@@ -217,7 +219,8 @@ fn refresh_tip() {
         let battery = Headset::open().and_then(|mut h| h.status()).ok().and_then(|s| s.battery);
         let mirror = if service::running().unwrap_or(false) { "on" } else { "off" };
         let headset = battery.map_or(String::new(), |b| format!("\nHeadset {b}%"));
-        hand_over(&TIP, MSG_TIP, format!("pc-control\nMirror {mirror}{headset}"));
+        let mouse = Mouse::open().and_then(|mut m| m.status()).map_or(String::new(), |s| format!("\nMouse {}%", s.battery));
+        hand_over(&TIP, MSG_TIP, format!("pc-control\nMirror {mirror}{headset}{mouse}"));
         READING.store(false, Ordering::SeqCst);
     });
 }
@@ -299,11 +302,13 @@ fn toggle_mirror() {
 
 fn apply_preset(name: String) {
     std::thread::spawn(move || {
-        let results = match Client::connect(DEFAULT_ADDR) {
+        let mut results = match Client::connect(DEFAULT_ADDR) {
             Ok(mut client) => preset::apply(&mut client, &name),
             Err(e) => vec![(None, Outcome::Failed(e.to_string()))],
         };
-        let problems: Vec<_> = results.iter().filter(|(_, o)| !o.is_ok()).map(|(_, o)| o.detail()).collect();
+        results.extend(preset::apply_mouse(&name).map(|o| (None, o)));
+        // A sleeping mouse isn't a problem: it gets its settings when it wakes up.
+        let problems: Vec<_> = results.iter().filter(|(_, o)| !matches!(o, Outcome::Ok(_) | Outcome::Skipped(_))).map(|(_, o)| o.detail()).collect();
         if !problems.is_empty() {
             tell(format!("Preset \"{name}\": {}", problems.join("; ")));
         }

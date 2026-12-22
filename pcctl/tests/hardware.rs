@@ -84,7 +84,7 @@ fn a_saved_preset_restores_the_real_ram() {
     let dir = std::env::temp_dir().join(format!("pcctl-hw-preset-{}", std::process::id()));
     let mut client = connect();
     let (index, before) = ram(&mut client);
-    let saved = pcctl::preset::save_current(&mut client, &dir, "test");
+    let saved = pcctl::preset::save_current(&mut client, &dir, "test", None);
     let changed = openrgb::apply(&mut client, Target::Ram, &Change::Color(Color::new(255, 120, 0)));
     std::thread::sleep(std::time::Duration::from_millis(700));
     let applied = pcctl::preset::apply(&mut client, dir.join("test.toml").to_str().unwrap());

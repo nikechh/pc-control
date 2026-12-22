@@ -120,9 +120,10 @@ verify: re-fetch that controller, compare mode + colors ─► mismatch = unveri
 ### Mouse (`hidpp.rs`)
 - Every run: open only receiver `046d:c54d` on the HID++ vendor interface (S7), ask which slot the mouse is in, ping it.
 - "Asleep/unreachable" is its own outcome (`mouse: asleep, skipped`), never a silent success (3A).
-- Features via HID++ root/feature lookup. **Verified on this mouse (2026-10-28):** Extended Adjustable DPI `0x2202` (index 9), Extended Report Rate `0x8061` (12), Onboard Profiles `0x8100` (13, currently in onboard mode), Unified Battery `0x1004` (6). It does **not** have `0x2201` or `0x8060`. Always look indexes up at runtime; never hard-code them.
+- Features via HID++ root/feature lookup. **Verified on this mouse (2026-10-28):** Extended Adjustable DPI `0x2202` (index 9), Extended Report Rate `0x8061` (12), Onboard Profiles `0x8100` (13, currently in onboard mode), Unified Battery `0x1004` (6). It does **not** have `0x2201` or `0x8060`. `0x8061` keeps separate rates for cable (parameter 0) and receiver (1); reading without the parameter gives the cable one (measured 2026-12-22). Always look indexes up at runtime; never hard-code them.
 - **Before any mouse code ships, run a spike (8A):** does a host-mode DPI change survive sleep/power-cycle on this mouse?
   **Result 2026-12-22** (`pcctl/examples/mouse_spike.rs`): no. Host mode and DPI were lost after switching the mouse off for 23 s, and after leaving it alone for about 30 min; it came back in onboard mode at 800 DPI. Pauses of a few seconds without answers kept them. So something must reapply them (the tray, T3), or they must go into onboard memory (T4).
+  **Decision (user, 2026-12-22):** the tray reapplies them. `mouse.toml` holds the wanted DPI and report rate; the tray waits for the receiver's "connected" report (`10 <slot> 41`) or an event from the mouse, then sets what differs. No polling.
   - Survives → simple host-mode writes, apply-and-exit holds.
   - Reverts → choose between onboard-profile writes (TODOS T4) or a tiny watcher (TODOS T3). Not decided until the spike runs.
 

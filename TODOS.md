@@ -46,7 +46,7 @@ T5–T8 come from the security review (PLAN.md, section "Security").
 
 ## T3. Tray icon and global hotkeys for presets
 
-**Done 2026-12-22** (`tray/`, see PLAN.md milestone 3): opt-in, 1.7 MB private memory, battery in the tooltip. Left for later: reapplying mouse settings on reconnect, if the 8A test shows it's needed.
+**Done 2026-12-22** (`tray/`, see PLAN.md milestone 3): opt-in, 1.7 MB private memory, battery in the tooltip. It also sets the mouse again when it wakes up (`pcctl/src/mouse.rs`), because the 8A test showed that the mouse forgets its settings.
 
 - **What:** An optional resident mode: a tray icon showing headset battery, and global hotkeys that apply presets (e.g. Ctrl+Alt+1 = "gaming").
 - **Why:** Switching presets without opening the GUI or a terminal is the daily-use convenience that the vendor tools provide.

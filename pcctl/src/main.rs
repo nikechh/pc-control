@@ -2,7 +2,9 @@ use std::process::ExitCode;
 
 use pcctl::audio::log::{self, Output};
 use pcctl::audio::{self, service, wasapi, AudioIo, MirrorOpts};
+use pcctl::hidpp::{self, Mouse};
 use pcctl::hyperx::{Headset, Setting};
+use pcctl::mouse;
 use pcctl::openrgb::{self, Change, Client, Color, Target, DEFAULT_ADDR};
 use pcctl::preset;
 use pcctl::report::{Outcome, Report};
@@ -24,6 +26,14 @@ HEADSET (HyperX Cloud III Wireless):
     pcctl headset sidetone <off|1-5>            Hear your own voice in the headset
     pcctl headset auto-off <never|10|20|30>     Power off after this many idle minutes
 
+MOUSE (Logitech PRO X Superlight 2):
+    pcctl mouse                                 Show battery and settings
+    pcctl mouse dpi <100-10000>                 In steps of 50
+    pcctl mouse rate <125-8000>                 Report rate in Hz: 125, 250, 500, 1000, ...
+    pcctl mouse off                             Back to the mouse's own profile
+                                                The mouse forgets these when it sleeps;
+                                                the tray icon sets them again
+
 AUDIO:
     pcctl audio list                            Show output devices (* = default)
     pcctl audio mirror --to <name> [options]    Also play the default output on <name>
@@ -44,7 +54,7 @@ AUDIO:
     pcctl audio autostart --off                 Remove the autostart entry
 
 EXIT CODES:
-    headset:  0 done, 1 error, headset off, or change not confirmed
+    headset, mouse: 0 done, 1 error, off or asleep, or change not confirmed
     lighting: 0 every device applied and verified, 2 some applied, 1 nothing applied
     audio:    0 done or stopped with Ctrl+C, 1 error";
 
@@ -72,6 +82,8 @@ fn run(args: &[&str]) -> Result<u8, String> {
         ["apply", name] => apply(name),
         ["headset"] => headset_status(),
         ["headset", name, value] => headset_set(name, value),
+        ["mouse"] => mouse_status(),
+        ["mouse", rest @ ..] => mouse_set(rest),
         ["audio", "list"] => audio_list(),
         ["audio", "mirror", rest @ ..] => audio_mirror(rest),
         ["audio", "stop"] => audio_stop(),
@@ -94,6 +106,31 @@ fn headset_set(name: &str, value: &str) -> Result<u8, String> {
         Err(e) => Outcome::Failed(e.to_string()),
     };
     report.push("headset", outcome);
+    print!("{report}");
+    Ok(report.exit_code())
+}
+
+fn mouse_status() -> Result<u8, String> {
+    let mut mouse = Mouse::open().map_err(|e| e.to_string())?;
+    print!("{}", mouse.status().map_err(|e| e.to_string())?);
+    Ok(0)
+}
+
+fn mouse_set(args: &[&str]) -> Result<u8, String> {
+    let number = |v: &str| v.parse::<u16>().map_err(|_| format!("\"{v}\" isn't a number"));
+    // What the app set last, or else what the mouse uses now.
+    let current = || match mouse::saved()? {
+        Some(saved) => Ok(saved),
+        None => Mouse::open().and_then(|mut m| m.status()).map(|s| s.settings).map_err(|e| e.to_string()),
+    };
+    let wanted = match args {
+        ["dpi", v] => Some(hidpp::Settings { dpi: number(v)?, ..current()? }.check()?),
+        ["rate", v] => Some(hidpp::Settings { report_rate: number(v)?, ..current()? }.check()?),
+        ["off"] => None,
+        _ => return Err(format!("unrecognized arguments: mouse {}\n\n{USAGE}", args.join(" "))),
+    };
+    let mut report = Report::default();
+    report.push("mouse", mouse::set(wanted));
     print!("{report}");
     Ok(report.exit_code())
 }
@@ -257,6 +294,9 @@ fn apply(name: &str) -> Result<u8, String> {
     };
     for (target, outcome) in results {
         report.push(target.map_or("lighting", |t| t.label()), outcome);
+    }
+    if let Some(outcome) = preset::apply_mouse(name) {
+        report.push("mouse", outcome);
     }
     print!("{report}");
     Ok(report.exit_code())

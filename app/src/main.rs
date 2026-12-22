@@ -6,6 +6,7 @@
 mod audio;
 mod color;
 mod lighting;
+mod mouse;
 
 use std::cell::RefCell;
 use std::process::Command;
@@ -14,6 +15,7 @@ use std::sync::mpsc::{self, Sender};
 
 use color::Hsv;
 use lighting::{Update, TARGETS};
+use pcctl::hidpp::{Settings as MouseSettings, Status as MouseStatus, DPI_STEP, REPORT_RATES};
 use pcctl::hyperx::{Setting, AUTO_OFF_MINUTES};
 use pcctl::openrgb::{Change, Color, Target, DEFAULT_ADDR};
 use pcctl::report::Outcome;
@@ -48,6 +50,9 @@ struct Ui {
     lighting: Sender<lighting::Cmd>,
     audio: Sender<audio::Cmd>,
     headset: Sender<audio::HeadsetCmd>,
+    mouse: Sender<mouse::Cmd>,
+    /// What the mouse page shows and changes.
+    mouse_settings: Option<MouseSettings>,
     config: Config,
     demo: bool,
     presets: Vec<String>,
@@ -160,6 +165,7 @@ impl Ui {
                 }
             }
             Update::Preset { name, results } => {
+                let _ = self.mouse.send(mouse::Cmd::Preset(name.clone()));
                 let failed: Vec<_> = results.iter().filter(|(_, o)| matches!(o, Outcome::Failed(_))).map(|(_, o)| o.detail()).collect();
                 self.view.app().set_preset_problem(failed.join("; ").into());
                 self.active_preset = if failed.is_empty() { name } else { String::new() };
@@ -382,6 +388,49 @@ impl Ui {
         missing
     }
 
+    // ----- mouse -----
+
+    fn on_mouse(&mut self, update: mouse::Update) {
+        let app = self.view.app();
+        app.set_mouse_busy(false);
+        app.set_mouse_problem(update.problem.unwrap_or_default().into());
+        app.set_mouse_control(update.saved.is_some());
+        let known = update.status.as_ref().ok();
+        // A mouse that just woke up may not have the saved settings back yet.
+        self.mouse_settings = update.saved.or(known.map(|s| s.settings)).or(self.mouse_settings);
+        app.set_mouse_known(self.mouse_settings.is_some());
+        app.set_mouse_battery(known.map_or(String::new(), |s| format!("{}%{}", s.battery, if s.charging { " charging" } else { "" })).into());
+        let dpi = self.mouse_settings.map(|s| format!("{} DPI", s.dpi));
+        let line = match (&update.status, dpi) {
+            (Ok(s), Some(dpi)) => format!("{dpi} · {}%", s.battery),
+            (Err(_), Some(dpi)) => format!("{dpi} · asleep"),
+            _ => "not answering".into(),
+        };
+        app.set_mouse_line(line.into());
+        app.set_mouse_note(match &update.status {
+            Ok(_) => "".into(),
+            Err(e) => format!("{}{}. Move it to wake it up.", e[..1].to_uppercase(), &e[1..]).into(),
+        });
+        self.show_mouse_settings();
+    }
+
+    fn show_mouse_settings(&self) {
+        if let Some(s) = self.mouse_settings {
+            let app = self.view.app();
+            app.set_dpi(s.dpi.into());
+            app.set_rate(REPORT_RATES.iter().position(|r| *r == s.report_rate).map_or(-1, |i| i as i32));
+        }
+    }
+
+    fn set_mouse(&mut self, settings: Option<MouseSettings>) {
+        if settings.is_some() {
+            self.mouse_settings = settings;
+        }
+        self.view.app().set_mouse_busy(!self.demo);
+        let _ = self.mouse.send(mouse::Cmd::Set(settings));
+        self.show_mouse_settings();
+    }
+
     // ----- hotkeys -----
 
     fn show_hotkeys(&self) {
@@ -572,6 +621,34 @@ fn connect_callbacks(app: &App) {
             let _ = ui.lighting.send(lighting::Cmd::SavePreset(name.trim().to_string()));
         })
     });
+    app.on_toggle_mouse(|| {
+        with_ui(|ui| {
+            let on = ui.view.app().get_mouse_control();
+            // Starts from what the mouse uses now, so turning it on changes nothing yet.
+            let settings = ui.mouse_settings.filter(|_| !on).map(|s| MouseSettings {
+                dpi: (s.dpi + DPI_STEP / 2) / DPI_STEP * DPI_STEP,
+                ..s
+            });
+            ui.set_mouse(settings);
+        })
+    });
+    app.on_set_dpi(|dpi| {
+        with_ui(|ui| {
+            let Some(now) = ui.mouse_settings else { return };
+            let dpi = u16::try_from(dpi).unwrap_or(now.dpi);
+            if dpi != now.dpi {
+                ui.set_mouse(Some(MouseSettings { dpi, ..now }));
+            }
+        })
+    });
+    app.on_set_rate(|i| {
+        with_ui(|ui| {
+            let rate = usize::try_from(i).ok().and_then(|i| REPORT_RATES.get(i));
+            if let (Some(now), Some(&report_rate)) = (ui.mouse_settings, rate) {
+                ui.set_mouse(Some(MouseSettings { report_rate, ..now }));
+            }
+        })
+    });
     app.on_open_presets(|| {
         if let Ok(dir) = pcctl::preset::presets_dir() {
             let _ = std::fs::create_dir_all(&dir);
@@ -616,6 +693,12 @@ fn fill_demo(ui: &mut Ui) {
         running: true,
         event: Some("mirroring Headphones (HyperX Cloud III Wireless) -> MAG 274QRFW (48000 Hz, 2 ch, 32-bit float)".into()),
         ..Default::default()
+    });
+    let settings = MouseSettings { dpi: 1600, report_rate: 1000 };
+    ui.on_mouse(mouse::Update {
+        status: Ok(MouseStatus { battery: 44, charging: false, host: true, settings }),
+        saved: Some(settings),
+        problem: None,
     });
     let app = ui.view.app();
     app.set_battery("54%".into());
@@ -732,11 +815,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (lighting_tx, lighting_rx) = mpsc::channel();
     let (audio_tx, audio_rx) = mpsc::channel();
     let (headset_tx, headset_rx) = mpsc::channel();
+    let (mouse_tx, mouse_rx) = mpsc::channel();
+    app.set_rates(model(REPORT_RATES.iter().map(|r| r.to_string().into()).collect::<Vec<SharedString>>()));
     let mut ui = Ui {
         view,
         lighting: lighting_tx,
         audio: audio_tx,
         headset: headset_tx,
+        mouse: mouse_tx,
+        mouse_settings: None,
         config: if demo { Config::default() } else { Config::load() },
         demo,
         presets: if demo { Vec::new() } else { preset::names() },
@@ -757,6 +844,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _ = ui.audio.send(audio::Cmd::Refresh);
         std::thread::spawn(move || lighting::run(lighting_rx, DEFAULT_ADDR, |u| post(move |ui| ui.on_lighting(u))));
         std::thread::spawn(move || audio::run(audio_rx, |s| post(move |ui| ui.on_audio(s))));
+        if !flyout {
+            let _ = ui.mouse.send(mouse::Cmd::Read);
+        }
+        // Also in the flyout: presets can hold mouse settings.
+        std::thread::spawn(move || mouse::run(mouse_rx, flyout, |u| post(move |ui| ui.on_mouse(u))));
         if !flyout {
             ui.view.app().set_headset_line("reading…".into());
             let _ = ui.headset.send(audio::HeadsetCmd::Read);

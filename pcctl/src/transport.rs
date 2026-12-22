@@ -22,6 +22,8 @@ pub struct HidId {
     pub product: u16,
     pub interface: i32,
     pub usage_page: u16,
+    /// Only needed when several collections share a usage page.
+    pub usage: Option<u16>,
 }
 
 #[cfg(windows)]
@@ -39,6 +41,7 @@ impl Hid {
                 (d.vendor_id(), d.product_id()) == (id.vendor, id.product)
                     && d.interface_number() == id.interface
                     && d.usage_page() == id.usage_page
+                    && id.usage.is_none_or(|u| u == d.usage())
             })
             .cloned();
         match found {

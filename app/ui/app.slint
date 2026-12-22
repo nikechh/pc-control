@@ -66,6 +66,20 @@ export global App {
     callback set-sidetone(int);
     callback set-auto-off(int);
 
+    in property <string> mouse-battery;
+    in property <string> mouse-line: "reading…"; // short state, for the home page
+    in property <string> mouse-note;              // asleep, off, no receiver
+    in property <string> mouse-problem;
+    in property <bool> mouse-known;               // there are values to show
+    in property <bool> mouse-control;
+    in property <bool> mouse-busy;
+    in-out property <float> dpi: 800;
+    in property <[string]> rates;
+    in property <int> rate: -1;
+    callback toggle-mouse;
+    callback set-dpi(int);
+    callback set-rate(int);
+
     in property <image> icon;
     in property <bool> tray;
     callback toggle-tray;
@@ -151,6 +165,7 @@ component Home inherits VerticalLayout {
         Row {
             Tile { title: "Lighting"; line1: App.lighting-problem != "" ? "not available" : App.active-preset != "" ? App.active-preset : "colors and effects"; clicked => { App.page = "light"; } }
             Tile { title: "Mirror"; line1: App.mirror-word; filled: App.mirror-on; more: true; keys: App.keys(4); clicked => { App.toggle-mirror(); } more-clicked => { App.page = "audio"; } }
+            Tile { title: "Mouse"; line1: App.mouse-line; clicked => { App.page = "mouse"; } }
             Tile { title: "Settings"; line1: "tray icon, shortcuts, presets"; clicked => { App.page = "set"; } }
         }
     }
@@ -227,7 +242,7 @@ component Wheel inherits Rectangle {
 
 component SavePreset inherits Card {
     Strong { text: "Save as preset"; }
-    Small { text: "Keeps the current lighting of all devices. Presets are on the home page and in the tray."; }
+    Small { text: "Keeps the current lighting of all devices" + (App.mouse-control ? " and the mouse settings" : "") + ". Presets are on the home page and in the tray."; }
     HorizontalLayout {
         spacing: 8px;
         name := LineEdit { placeholder-text: "Name, such as evening"; edited(t) => { App.name-edited(t); } accepted(t) => { App.save-preset(t); } }
@@ -304,6 +319,34 @@ component Audio inherits HorizontalLayout {
     }
 }
 
+component MousePage inherits HorizontalLayout {
+    spacing: Theme.gap;
+    VerticalLayout {
+        alignment: start; horizontal-stretch: 1; preferred-width: 0;
+        Card {
+            HorizontalLayout {
+                Strong { text: "PRO X Superlight 2"; horizontal-stretch: 1; }
+                if App.mouse-battery != "": Pill { text: App.mouse-battery; }
+            }
+            if App.mouse-note != "": Small { text: App.mouse-note; }
+            if App.mouse-problem != "": Message { text: App.mouse-problem; }
+            Toggle {
+                title: "Set the mouse from this app"; sub: "Off: the mouse uses the profile stored in it.";
+                on: App.mouse-control; enabled: App.mouse-known && !App.mouse-busy; toggled => { App.toggle-mouse(); }
+            }
+            if App.mouse-control && !App.tray: Message { text: "The mouse forgets these settings when it sleeps. Turn on the tray icon in Settings, so they're set again when it wakes up."; }
+        }
+    }
+    VerticalLayout {
+        alignment: start; horizontal-stretch: 1; preferred-width: 0;
+        if App.mouse-control: Card {
+            Slide { label: "Pointer speed (DPI)"; minimum: 100; maximum: 6400; step: 50; value <=> App.dpi; released(v) => { App.set-dpi(round(v)); } }
+            Choice { label: "Report rate (Hz)"; options: App.rates; current: App.rate; enabled: !App.mouse-busy; picked(i) => { App.set-rate(i); } }
+            Small { text: "1000 suits almost everything. Higher rates drain the battery faster."; }
+        }
+    }
+}
+
 component Settings inherits HorizontalLayout {
     private property <bool> show-keys;
     spacing: Theme.gap;
@@ -355,11 +398,12 @@ export component MainWindow inherits Window {
             if App.page != "home": HorizontalLayout {
                 spacing: 10px; alignment: start;
                 Btn { text: "‹ Back"; clicked => { App.page = "home"; } }
-                Body { font-size: 19px; font-weight: 600; text: App.page == "light" ? "Lighting" : App.page == "audio" ? "Audio" : "Settings"; }
+                Body { font-size: 19px; font-weight: 600; text: App.page == "light" ? "Lighting" : App.page == "audio" ? "Audio" : App.page == "mouse" ? "Mouse" : "Settings"; }
             }
             if App.page == "home": Home { }
             if App.page == "light": Lighting { }
             if App.page == "audio": Audio { }
+            if App.page == "mouse": MousePage { }
             if App.page == "set": Settings { }
         }
     }

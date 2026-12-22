@@ -5,11 +5,13 @@
 //! [lighting.ram]
 //! mode = "Direct"
 //! colors = ["#FF2A3D"]          # one for all LEDs, or one per LED
+//!
+//! [mouse]
+//! dpi = 1600
+//! report_rate = 1000
 //! ```
 //!
 //! or, for a profile made in OpenRGB itself, `openrgb_profile = "gaming"`.
-//!
-//! Mouse settings join this file in milestone 2.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -17,6 +19,8 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use crate::hidpp::Settings as MouseSettings;
+use crate::mouse;
 use crate::openrgb::{self, Change, Client, Color, Target};
 use crate::report::Outcome;
 use crate::settings::quote;
@@ -31,6 +35,7 @@ pub struct Preset {
     /// By device: ram, gpu, board. Applied after the profile.
     #[serde(default)]
     pub lighting: BTreeMap<String, Light>,
+    pub mouse: Option<mouse::Table>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -119,13 +124,26 @@ pub fn apply(client: &mut Client, name: &str) -> Vec<(Option<Target>, Outcome)> 
     results
 }
 
-/// Saves the current lighting of every device found as a preset in `dir`, replacing
-/// one with the same name.
-pub fn save_current(client: &mut Client, dir: &Path, name: &str) -> Outcome {
-    try_save_current(client, dir, name).unwrap_or_else(Outcome::Failed)
+/// Applies the preset's mouse settings, and keeps them for when the mouse wakes up.
+/// `None` if it has none, or if it can't be read (`apply` reports that).
+pub fn apply_mouse(name: &str) -> Option<Outcome> {
+    let table = load(&resolve_path(name).ok()?).ok()?.mouse?;
+    // `parse` refused values the mouse doesn't take.
+    table.settings().ok().map(|s| mouse::set(Some(s)))
 }
 
-fn try_save_current(client: &mut Client, dir: &Path, name: &str) -> Result<Outcome, String> {
+/// Saves the current lighting of every device found as a preset in `dir`, replacing
+/// one with the same name. `mouse`: its settings, if the app is in charge of it.
+pub fn save_current(client: &mut Client, dir: &Path, name: &str, mouse: Option<MouseSettings>) -> Outcome {
+    try_save_current(client, dir, name, mouse).unwrap_or_else(Outcome::Failed)
+}
+
+fn try_save_current(
+    client: &mut Client,
+    dir: &Path,
+    name: &str,
+    mouse: Option<MouseSettings>,
+) -> Result<Outcome, String> {
     if !valid_name(name) {
         return Err(PresetError::BadName(name.to_string()).to_string());
     }
@@ -142,6 +160,9 @@ fn try_save_current(client: &mut Client, dir: &Path, name: &str) -> Result<Outco
     }
     if saved == 0 {
         return Err("OpenRGB found no device whose lighting could be saved".into());
+    }
+    if let Some(settings) = mouse {
+        text.push_str(&format!("\n[mouse]\n{}", mouse::to_toml(settings)));
     }
     let path = dir.join(format!("{name}.toml"));
     std::fs::create_dir_all(dir)
@@ -170,7 +191,10 @@ pub fn parse(text: &str, path: &Path) -> Result<Preset, PresetError> {
             return invalid(format!("\"{bad}\" isn't a color (expected e.g. #FF8800)"));
         }
     }
-    if preset.openrgb_profile.is_none() && preset.lighting.is_empty() {
+    if let Some(Err(e)) = preset.mouse.map(mouse::Table::settings) {
+        return invalid(e);
+    }
+    if preset.openrgb_profile.is_none() && preset.lighting.is_empty() && preset.mouse.is_none() {
         return Err(PresetError::Empty(path.to_path_buf()));
     }
     Ok(preset)

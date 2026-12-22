@@ -39,7 +39,8 @@ use std::time::{Duration, Instant};
 use crate::report::Outcome;
 use crate::transport::{HidId, Transport, TransportError};
 
-pub const HID_ID: HidId = HidId { vendor: 0x03F0, product: 0x05B7, interface: 3, usage_page: 0xFF13 };
+pub const HID_ID: HidId =
+    HidId { vendor: 0x03F0, product: 0x05B7, interface: 3, usage_page: 0xFF13, usage: None };
 
 pub const REPORT_LEN: usize = 62;
 const REPORT_ID: u8 = 0x66;

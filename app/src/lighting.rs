@@ -146,7 +146,7 @@ pub fn run(commands: Receiver<Cmd>, addr: &str, emit: impl Fn(Update)) {
             }
             Cmd::SavePreset(name) => {
                 let outcome = match preset::presets_dir() {
-                    Ok(dir) => preset::save_current(c, &dir, &name),
+                    Ok(dir) => preset::save_current(c, &dir, &name, pcctl::mouse::saved().unwrap_or(None)),
                     Err(e) => Outcome::Failed(e.to_string()),
                 };
                 emit(Update::Saved { name, outcome });

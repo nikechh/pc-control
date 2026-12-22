@@ -148,7 +148,10 @@ export component Slide inherits VerticalLayout {
     callback moved(float);    // while dragging
     callback released(float); // when it settles
     private property <float> share: (value - minimum) / (maximum - minimum);
-    function put(v: float) { root.value = clamp(v, minimum, maximum); root.moved(root.value); }
+    function put(v: float) {
+        root.value = clamp(step > 0 ? minimum + round((v - minimum) / step) * step : v, minimum, maximum);
+        root.moved(root.value);
+    }
     spacing: 5px;
     HorizontalLayout {
         spacing: 8px;

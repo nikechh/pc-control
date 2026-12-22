@@ -23,6 +23,8 @@ With the real devices:
 - [ ] Settings > Tray icon: the icon appears and goes; "pc-control tray" follows in Startup apps
 - [ ] Tray: click opens the flyout, a second click closes it; right-click menu; tooltip shows mirror and battery
 - [ ] Hotkeys work with the window closed; holding Alt shows them on the home page; a changed one works at once
+- [ ] Mouse: turning it on changes nothing yet; DPI and report rate follow; off goes back to the mouse's own profile
+- [ ] Mouse switched off and on, with the tray running: its settings are back within about a second
 - [ ] Save as preset: the tile appears with its colors, and applying it later brings them back
 - [ ] Headset: battery matches `pcctl headset`; sidetone and auto-off change; headset off is explained
 

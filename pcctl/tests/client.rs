@@ -212,8 +212,11 @@ fn a_saved_preset_brings_every_device_back() {
     let server = FakeServer::start(script);
     let before = server.controllers();
     let mut client = Client::connect(&server.addr).unwrap();
-    let outcome = pcctl::preset::save_current(&mut client, &dir, "movie");
+    let mouse = pcctl::hidpp::Settings { dpi: 1600, report_rate: 1000 };
+    let outcome = pcctl::preset::save_current(&mut client, &dir, "movie", Some(mouse));
     assert!(outcome.is_ok(), "{outcome:?}");
+    let saved = pcctl::preset::load(&dir.join("movie.toml")).unwrap();
+    assert_eq!(saved.mouse.unwrap().settings(), Ok(mouse));
 
     for target in [Target::Ram, Target::Gpu, Target::Board] {
         openrgb::apply(&mut client, target, &Change::Color(Color::new(1, 2, 3)));
@@ -227,7 +230,7 @@ fn a_saved_preset_brings_every_device_back() {
     }
 
     for bad in ["", "a/b", "x.toml", "two words"] {
-        assert!(!pcctl::preset::save_current(&mut client, &dir, bad).is_ok(), "{bad}");
+        assert!(!pcctl::preset::save_current(&mut client, &dir, bad, None).is_ok(), "{bad}");
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }

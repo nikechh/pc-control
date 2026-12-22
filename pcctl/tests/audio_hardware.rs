@@ -215,7 +215,9 @@ fn wait_until_running(child: &mut Child) {
     std::thread::sleep(Duration::from_millis(1500));
     let start = Instant::now();
     while wasapi::single_instance(wasapi::MIRROR_MUTEX).unwrap().is_some() {
-        assert!(child.try_wait().unwrap().is_none(), "the mirror exited during startup");
+        if let Some(status) = child.try_wait().unwrap() {
+            panic!("the mirror exited during startup: {status:?}");
+        }
         assert!(start.elapsed() < Duration::from_secs(5), "the mirror didn't start within 5 s");
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -267,7 +269,21 @@ fn a_hidden_mirror_refuses_a_second_copy_and_audio_stop_ends_it() {
     let mut args = vec!["--headless".to_string(), EXE.to_string()];
     args.extend(mirror_args());
     args.extend(["--wait".into(), "--log".into()]);
-    let mut child = Command::new(conhost).args(&args).env("LOCALAPPDATA", &scratch).spawn().unwrap();
+    // Spawned exactly like `audio autostart` starts it (main.rs `start_hidden`):
+    // no console and null stdio. conhost --headless with an inherited stdout
+    // pipe exits at once without running pcctl.
+    use std::os::windows::process::CommandExt;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    let mut child = Command::new(conhost)
+        .args(&args)
+        .env("LOCALAPPDATA", &scratch)
+        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
     wait_until_running(&mut child);
 
     let second = pcctl(&mirror_args().iter().map(String::as_str).collect::<Vec<_>>());

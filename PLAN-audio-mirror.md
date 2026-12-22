@@ -301,22 +301,57 @@ Release `pcctl.exe`: 374 KB → 441 KB. For comparison, Voicemeeter is ~20–30 
 1. Volume (T12): answered. The HyperX endpoint was at 58% (−8.2 dB) during the round
    trip, and the tone still arrived unattenuated, so loopback is taken before the
    volume slider. T12 closed as not needed.
-2. Formats: HyperX 48000 Hz, 2 ch, 32-bit float; Digital Output the same. MAG: not read yet
-   (asleep); `pcctl audio list` prints it.
-3. Exclusive-mode meter on the HyperX: not tested yet (needs a game or app that opens it
-   exclusively).
+2. Formats: answered. HyperX, MAG 274QRFW, S22D390 and Digital Output all run
+   48000 Hz, 2 ch, 32-bit float, so no conversion happens on this PC.
+3. Exclusive mode: on Digital Output Windows refuses our loopback stream outright
+   (`AUDCLNT_E_DEVICE_IN_USE` → "is in use by another app (exclusive mode)"), so it's
+   detected. The meter path on the HyperX itself is TODOS T13.
 
 **Manual checklist:**
-1. Music on HyperX → audible on MAG headphones: **to do (MAG asleep)**.
-2. Headset off/on mid-play → resumes: to do.
-3. Default switched → follows; switched to MAG → pauses: to do (fake-tested).
-4. 1 h run → no clicks, glitch counter 0: to do (simulated in tests).
-5. Ctrl+C → clean exit: to do (handler wired; can't send Ctrl+C from the build session).
-6. Idle → no audio power request: Idle observed live after 5 s of silence;
-   `powercfg /requests` needs an admin terminal, **to do by the user**.
+1. Music on HyperX → on MAG headphones: **done**. 1 h soak (13:27–14:28) mirrored the
+   user's real playback HyperX → MAG: 0 glitches, 0 drift corrections, 0 underruns;
+   went Idle and resumed twice on its own; `pcctl audio stop` ended it with exit 0.
+   Listening by ear is the user's to confirm.
+2. Headset off/on mid-play → resumes: fake-tested only (the user was using the headset).
+3. Default switched → follows; switched to MAG → pauses: fake-tested only (switching
+   the default would have interrupted the user).
+4. 1 h run → glitch counter 0: **done** (item 1).
+5. Ctrl+C → clean exit: **done** as Ctrl+Break to the real binary (hardware test):
+   exit 0 with "stopped. glitches 0 …".
+6. Idle → no audio stream holding the PC awake: **done** without admin. The round
+   trip checks that our session on the target is Active while playing and not Active
+   once Idle (`IAudioSessionManager2`). `powercfg /requests` still needs an admin terminal.
+
+## Exit review 2 (2026-12-22)
+Review of the plan plus implementation; every recommended option taken (BIG CHANGE).
+Fixes: 1A unexpected errors retried every 30 s under `--wait`; 2A `audio autostart`
+starts the hidden mirror now and warns when its exe is gone; 3A close/sign-out waits
+for cleanup; 4A diagrams updated; 5A one `activate` helper in `wasapi.rs`; 6A
+`audio/log.rs` with tests and best-effort writes; 7A registry helpers take a key
+(tests use a scratch key); 8A `idle_step`; 9A–12A hardware tests (below); 13A meter
+read ≤ every 100 ms; 14A working set trimmed on Idle. New TODO: T13.
+
+**Hardware tests** (`PCCTL_HW=1`, tone on Digital Output, target MAG; HyperX untouched):
+
+| Test | Result |
+|---|---|
+| list devices | 4 outputs, all 48 kHz 2 ch float |
+| tone round trip → MAG | 0.0354 RMS, 1999 crossings/s, 0 glitches; Idle; session not Active once idle |
+| source in exclusive mode | "is in use by another app (exclusive mode)", never "mirroring" |
+| Ctrl+Break to `pcctl.exe` | exit 0, "stopped. glitches 0" |
+| hidden (conhost `--headless`) | 2nd copy refused, `audio stop` ends it, log has start + stop |
+
+Found by the hidden test: `conhost --headless` whose stdout is an inherited pipe exits
+at once (code 0) without running pcctl. Autostart (no stdio) and `start_hidden` (null
+stdio, detached) are unaffected; the test now spawns exactly like `start_hidden`.
+
+**Memory with the idle trim (14A)**, mirroring Digital Output → S22 (silent):
+peak working set 10.89 MB, **2.11 MB after 30 s idle** (was ~11 MB), private 1.9 MB,
+0.21% of one core.
 
 ## Audio TODOs (2026-12-22)
-T10 (autostart without a window), T11 (`--delay-ms`) done; T12 (gain) closed as not needed.
+T10 (autostart without a window), T11 (`--delay-ms`) done; T12 (gain) closed as not needed;
+T13 (exclusive-mode meter on the HyperX itself) open: needs ~5 min with the headset free.
 Details and verification in [TODOS.md](TODOS.md). Added tests: 3 option tests
 (`audio.rs`), 2 Windows tests (stop event, timestamp), 3 pump delay tests, 5
 state-machine tests (`--wait`, delay wiring). Lighting `pcctl profiles` stays at

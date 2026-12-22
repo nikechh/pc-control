@@ -18,13 +18,14 @@
 //!     check: level > threshold, ~2000 zero crossings/s, 0 glitches,
 //!            our session on the target is Active while playing and not once Idle
 
+use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pcctl::audio::wasapi::{self, Wasapi};
-use pcctl::audio::{match_device, mirror, AudioIo, Endpoint, Event, MirrorOpts, WaitReason};
+use pcctl::audio::{match_device, mirror, service, AudioIo, Endpoint, Event, MirrorOpts, WaitReason};
 
 fn enabled() -> bool {
     let on = std::env::var("PCCTL_HW").as_deref() == Ok("1");
@@ -262,28 +263,14 @@ fn a_hidden_mirror_refuses_a_second_copy_and_audio_stop_ends_it() {
     if !enabled() || mirror_already_running() {
         return;
     }
-    // The way autostart runs it, with the log redirected to a scratch folder.
+    // With the log redirected to a scratch folder.
     let scratch = std::env::temp_dir().join(format!("pcctl-hw-cli-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&scratch);
-    let conhost = format!(r"{}\System32\conhost.exe", var("SystemRoot", r"C:\Windows"));
-    let mut args = vec!["--headless".to_string(), EXE.to_string()];
-    args.extend(mirror_args());
-    args.extend(["--wait".into(), "--log".into()]);
-    // Spawned exactly like `audio autostart` starts it (main.rs `start_hidden`):
-    // no console and null stdio. conhost --headless with an inherited stdout
-    // pipe exits at once without running pcctl.
-    use std::os::windows::process::CommandExt;
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
-    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-    let mut child = Command::new(conhost)
-        .args(&args)
-        .env("LOCALAPPDATA", &scratch)
-        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    let args = mirror_args();
+    let args: Vec<&str> = args.iter().skip(2).map(String::as_str).collect();
+    let opts = MirrorOpts::parse(&args).unwrap();
+    // The same command the CLI and the GUI start, not a copy of it.
+    let mut child = service::hidden_command(Path::new(EXE), &opts).env("LOCALAPPDATA", &scratch).spawn().unwrap();
     wait_until_running(&mut child);
 
     let second = pcctl(&mirror_args().iter().map(String::as_str).collect::<Vec<_>>());
@@ -294,7 +281,7 @@ fn a_hidden_mirror_refuses_a_second_copy_and_audio_stop_ends_it() {
     let stop = pcctl(&["audio", "stop"]);
     let said = String::from_utf8_lossy(&stop.stdout);
     assert!(stop.status.success() && said.contains("audio mirror stopped"), "{said}");
-    let status = wait_exit(&mut child, Duration::from_secs(3)).expect("conhost still running after audio stop");
+    let status = wait_exit(&mut child, Duration::from_secs(3)).expect("the mirror is still running after audio stop");
     assert!(status.success(), "{status:?}");
     let log = std::fs::read_to_string(scratch.join("pc-control").join("audio-mirror.log")).unwrap();
     eprintln!("{log}");

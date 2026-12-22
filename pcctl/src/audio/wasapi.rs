@@ -38,8 +38,9 @@ use windows::Win32::System::Registry::{
 };
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Threading::{
-    AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, CreateEventW, CreateMutexW, OpenEventW, SetEvent,
-    GetCurrentProcess, SetProcessWorkingSetSize, WaitForSingleObject, EVENT_MODIFY_STATE,
+    AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, CreateEventW, CreateMutexW, OpenEventW, OpenMutexW,
+    GetCurrentProcess, SetEvent, SetProcessWorkingSetSize, WaitForSingleObject, EVENT_MODIFY_STATE,
+    SYNCHRONIZATION_SYNCHRONIZE,
 };
 
 use super::drift::Pump;
@@ -548,6 +549,19 @@ pub fn single_instance(name: &str) -> Result<Option<InstanceGuard>, IoError> {
             return Ok(None);
         }
         Ok(Some(InstanceGuard(handle)))
+    }
+}
+
+/// Whether some process holds `name`. Only looks: taking the name to find out could
+/// make a mirror that's just starting think another copy is running.
+pub fn instance_exists(name: &str) -> Result<bool, IoError> {
+    match unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, &HSTRING::from(name)) } {
+        Ok(handle) => {
+            unsafe { CloseHandle(handle) }.ok();
+            Ok(true)
+        }
+        Err(e) if e.code().0 == super::hr::FILE_NOT_FOUND => Ok(false),
+        Err(e) => Err(IoError::new(e.code().0, "check for a running mirror", Side::Neither)),
     }
 }
 

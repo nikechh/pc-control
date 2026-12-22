@@ -166,6 +166,7 @@ Built-in `cargo test`, no mocking framework (9A).
 | hidpp set | mouse asleep | scripted transport | 3A | `skipped` |
 | hidpp host mode | DPI reverts after sleep | 8A spike | 8A decision | resolved before ship |
 | GUI throttle | final value dropped | manual + lib tests | 13A | visible mismatch |
+| RAM lighting | another program (Kingston `FURYController_Service`) rewrites the sticks, e.g. after sleep; OpenRGB caches registers and skips "unchanged" writes, so the lights ignore us while the SDK reads back the new color | by eye only | stop that service, then restart the OpenRGB service; until then switch the mode away and back | **no**: reported as ok |
 | malicious/fake server on 6742 | oversized/malformed reply | fake server | S3 bounds checks | clear error, no crash |
 
 ## Performance

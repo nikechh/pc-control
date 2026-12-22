@@ -3,15 +3,17 @@
 //! same thing.
 
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use super::{autostart_args, autostart_command, log, wasapi, MirrorOpts};
+use super::{autostart_command, log, wasapi, MirrorOpts};
 
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
+const START_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The mirror holds a named mutex until it has released its streams.
 pub fn running() -> Result<bool, String> {
-    Ok(wasapi::single_instance(wasapi::MIRROR_MUTEX).map_err(|e| e.to_string())?.is_none())
+    wasapi::instance_exists(wasapi::MIRROR_MUTEX).map_err(|e| e.to_string())
 }
 
 /// Stops a running mirror and waits for it to end. `Ok(false)` if none was running.
@@ -38,24 +40,43 @@ fn conhost() -> Result<String, String> {
     }
 }
 
-/// Starts `pcctl audio mirror` without a window, exactly as the sign-in entry does.
-/// `Ok(false)` if a mirror is already running; that one is left alone.
-pub fn start_hidden(pcctl_exe: &Path, opts: &MirrorOpts) -> Result<bool, String> {
+/// `pcctl audio mirror` without a window, waiting for devices and logging, like the
+/// sign-in entry. Not started through `conhost --headless`: that exits at once,
+/// without running pcctl, when its stdio is NUL (found 2026-12-22).
+pub fn hidden_command(pcctl_exe: &Path, opts: &MirrorOpts) -> Command {
     use std::os::windows::process::CommandExt;
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut command = Command::new(pcctl_exe);
+    command
+        .args(["audio", "mirror"])
+        .args(MirrorOpts { wait: true, log: true, verbose: false, ..opts.clone() }.to_args())
+        .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    command
+}
+
+/// Starts the hidden mirror now and waits until it runs. `Ok(false)` if a mirror is
+/// already running; that one is left alone.
+pub fn start_hidden(pcctl_exe: &Path, opts: &MirrorOpts) -> Result<bool, String> {
     if running()? {
         return Ok(false);
     }
-    std::process::Command::new(conhost()?)
-        .args(autostart_args(&pcctl_exe.to_string_lossy(), opts))
-        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map_err(|e| format!("starting the mirror failed: {e}"))?;
-    Ok(true)
+    let mut child = hidden_command(pcctl_exe, opts).spawn().map_err(|e| format!("starting the mirror failed: {e}"))?;
+    let start = Instant::now();
+    while start.elapsed() < START_TIMEOUT {
+        if running()? {
+            return Ok(true);
+        }
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            let why = last_event().unwrap_or_else(|| "it wrote no log".into());
+            return Err(format!("the mirror stopped right after starting ({status}): {why}"));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Err("the mirror was started but isn't running after 5 s".into())
 }
 
 /// The command Windows runs at sign-in, or `None` when autostart is off.
@@ -97,6 +118,16 @@ fn last_event_in(path: &PathBuf) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn looking_for_a_running_mirror_does_not_take_its_name() {
+        let name = format!("Local\\pcctl-test-exists-{}", std::process::id());
+        assert!(!wasapi::instance_exists(&name).unwrap());
+        let guard = wasapi::single_instance(&name).unwrap().expect("nothing else holds it");
+        assert!(wasapi::instance_exists(&name).unwrap());
+        drop(guard);
+        assert!(!wasapi::instance_exists(&name).unwrap());
+    }
 
     #[test]
     fn last_event_is_the_newest_line_without_its_time() {

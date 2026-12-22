@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use pcctl::audio::{self, service, wasapi::Wasapi, AudioIo, Endpoint, MirrorOpts};
 use pcctl::hyperx::{Headset, Setting, Status};
@@ -41,16 +41,7 @@ fn pcctl_exe() -> Result<PathBuf, String> {
 }
 
 fn start(opts: &MirrorOpts) -> Result<(), String> {
-    service::start_hidden(&pcctl_exe()?, opts)?;
-    // It takes a moment to claim its name; a wrong name makes it exit right away.
-    let since = Instant::now();
-    while !service::running()? {
-        if since.elapsed() > Duration::from_secs(3) {
-            return Err(service::last_event().unwrap_or_else(|| "the mirror didn't start".into()));
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    Ok(())
+    service::start_hidden(&pcctl_exe()?, opts).map(|_| ())
 }
 
 fn execute(cmd: Cmd) -> Result<(), String> {

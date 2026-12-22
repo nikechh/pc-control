@@ -32,13 +32,15 @@ T5–T8 come from the security review (PLAN.md, section "Security").
   - **Verified on this headset** with a read-only probe: connected, battery 54%, not charging, sidetone off/0, auto-shutdown 20 min. Plain output reports worked; HaloBattery PR #53 notes some Windows dongles need a feature-report fallback, so keep one.
   - Set commands are not verified yet; test them with snapshot/restore (11A).
   Implement it as `pcctl/src/hyperx.rs` on the `Transport` trait, porting the command table (MIT: keep the attribution notice). Same tests as the mouse: scripted fake transport, with hardware tests opt-in (`PCCTL_HW=1`). If a capture is ever needed for an undocumented setting, follow S2: capture only the headset's device address, never type passwords while capturing, use the gitignored `captures/`, and delete afterwards.
-- **Result (built 2026-12-22):** `pcctl headset` (battery, charging, mic mute, sidetone, auto-off), `pcctl headset sidetone <off|1-5>`, `pcctl headset auto-off <never|10|20|30>`. Code in `hyperx.rs` + `transport.rs`; 15 scripted tests and 1 opt-in hardware test (`hyperx_hardware`), all passing. Peak private memory ~0.85 MB, nothing stays running. Measured on this headset, and different from the notes above:
+- **Result (built 2026-12-22):** `pcctl headset` (battery, charging, mic mute, sidetone, auto-off), `pcctl headset sidetone <off|1-5>`, `pcctl headset auto-off <never|10|20|30>`. Code in `hyperx.rs` + `transport.rs`; 16 scripted tests and 1 opt-in hardware test (`hyperx_hardware`), all passing. Peak private memory ~0.85 MB, nothing stays running. Measured on this headset, and different from the notes above:
   - A changed setting lands after 0.5–1 s and is then echoed (`66 <set command> <value>`). Until then reads return the **old** value, so `apply` waits for the echo before reading back.
   - Unchanged or unsupported values get no answer. Accepted: auto-off 0/10/20/30, sidetone volume 0–5. That 0 means "never" is assumed, not observed.
   - The sidetone on/off command (`0x01`) does nothing here; volume 0 is off.
   - The dongle can drop a request (seen once, probably with another program asking at the same time), so reads are retried.
-  - Not verified: whether settings survive a headset power cycle, that sidetone is audible, and the headset-off, muted and charging readings on the real device. The feature-report fallback isn't exercised by this dongle.
-- **Depends on / blocked by:** nothing left to build. User step: uninstall NGENUITY, then run `pcctl headset` once more.
+  - Windows now and then fails a report with error 31 (about 1 in 100 while polling); reads and writes retry it.
+  - User test 2026-12-22: the mute reading follows the headset button; software mute (`0x03`) does nothing on this model. **Sidetone was not audible** at 5/5 with no app using the mic; still to test with the mic open (e.g. Sound Recorder), and against NGENUITY.
+  - Not verified: whether settings survive a headset power cycle, and the headset-off and charging readings on the real device. The feature-report fallback isn't exercised by this dongle.
+- **Depends on / blocked by:** the sidetone question above. Keep NGENUITY until it's answered; then uninstall it and run `pcctl headset` once more.
 
 ---
 

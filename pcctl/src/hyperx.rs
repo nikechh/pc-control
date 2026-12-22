@@ -56,6 +56,10 @@ const SET_SIDETONE_VOLUME: u8 = 0x05;
 const REPLY_TIMEOUT: Duration = Duration::from_millis(500);
 /// The dongle can drop a request while another program (NGENUITY) is also asking.
 const QUERY_ATTEMPTS: u32 = 3;
+/// Windows now and then fails one report with "device is not functioning" (error 31,
+/// about 1 in 100 while polling, measured 2026-12-22); the next one works.
+const IO_ATTEMPTS: u32 = 3;
+const IO_PAUSE: Duration = Duration::from_millis(50);
 /// A changed setting is echoed after 0.5-1 s (measured 2026-12-22).
 const ECHO_TIMEOUT: Duration = Duration::from_secs(2);
 /// Queued reports discarded before a request; bounded in case the device never stops.
@@ -251,14 +255,22 @@ impl<T: Transport> Headset<T> {
     fn send(&mut self, command: u8, value: u8) -> Result<(), Error> {
         let mut report = [0u8; REPORT_LEN];
         report[..3].copy_from_slice(&[REPORT_ID, command, value]);
-        Ok(self.transport.write(&report)?)
+        let mut attempt = 1;
+        loop {
+            match self.transport.write(&report) {
+                Ok(()) => return Ok(()),
+                Err(e) if attempt == IO_ATTEMPTS => return Err(e.into()),
+                Err(_) => std::thread::sleep(IO_PAUSE),
+            }
+            attempt += 1;
+        }
     }
 
     /// Drop queued reports: an old reply (e.g. to NGENUITY) must not pass for a new one.
     fn drain(&mut self) -> Result<(), Error> {
         let mut buf = [0u8; REPORT_LEN];
         for _ in 0..MAX_STALE {
-            if self.transport.read_timeout(&mut buf, Duration::ZERO)? == 0 {
+            if matches!(self.transport.read_timeout(&mut buf, Duration::ZERO), Ok(0) | Err(_)) {
                 break;
             }
         }
@@ -283,13 +295,22 @@ impl<T: Transport> Headset<T> {
         wanted: impl Fn(&[u8; REPORT_LEN]) -> bool,
     ) -> Result<Option<[u8; REPORT_LEN]>, Error> {
         let deadline = Instant::now() + timeout;
+        let mut last_error = None;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                return Ok(None);
+                return last_error.map_or(Ok(None), |e: TransportError| Err(e.into()));
             }
             let mut buf = [0u8; REPORT_LEN];
-            let n = self.transport.read_timeout(&mut buf, left)?;
+            let n = match self.transport.read_timeout(&mut buf, left) {
+                Ok(n) => n,
+                Err(e) => {
+                    last_error = Some(e);
+                    std::thread::sleep(IO_PAUSE.min(left));
+                    continue;
+                }
+            };
+            last_error = None;
             // Byte 4 is the last one used; anything shorter isn't a reply.
             if n >= 5 && buf[0] == REPORT_ID && wanted(&buf) {
                 return Ok(Some(buf));

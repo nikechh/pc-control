@@ -27,6 +27,9 @@ struct Fake {
     pending: Option<(u8, u8, u8)>,
     no_echo: bool,
     broken: bool,
+    /// Transient I/O errors still to come.
+    write_errors: u32,
+    read_errors: u32,
     flood: bool,
 }
 
@@ -62,6 +65,10 @@ impl Transport for &mut Fake {
         if self.broken {
             return Err(TransportError("device unplugged".into()));
         }
+        if self.write_errors > 0 {
+            self.write_errors -= 1;
+            return Err(TransportError("os error 31".into()));
+        }
         assert_eq!((report.len(), report[0]), (REPORT_LEN, 0x66));
         assert!(report[3..].iter().all(|&b| b == 0));
         let (command, value) = (report[1], report[2]);
@@ -93,6 +100,10 @@ impl Transport for &mut Fake {
     }
 
     fn read_timeout(&mut self, buf: &mut [u8], timeout: Duration) -> Result<usize, TransportError> {
+        if self.read_errors > 0 && !timeout.is_zero() {
+            self.read_errors -= 1;
+            return Err(TransportError("os error 31".into()));
+        }
         if self.flood {
             buf[..REPORT_LEN].copy_from_slice(&packet(0x0A, &[1]));
             return Ok(REPORT_LEN);
@@ -226,6 +237,15 @@ fn an_ignored_change_is_unverified() {
     fake.ignore_sets = true;
     let outcome = Headset::new(&mut fake).apply(Setting::AutoOff(30));
     assert!(matches!(&outcome, Outcome::Unverified(d) if d.contains("reports 20")), "{outcome:?}");
+}
+
+#[test]
+fn transient_io_errors_are_retried() {
+    let mut fake = Fake::on();
+    (fake.write_errors, fake.read_errors) = (2, 2);
+    assert!(Headset::new(&mut fake).status().is_ok());
+    (fake.write_errors, fake.read_errors) = (2, 2);
+    assert!(Headset::new(&mut fake).apply(Setting::AutoOff(30)).is_ok());
 }
 
 #[test]

@@ -2,11 +2,12 @@
 
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use pcctl::audio::{self, service, wasapi::Wasapi, AudioIo, Endpoint, MirrorOpts};
 use pcctl::hyperx::{Headset, Setting, Status};
 use pcctl::report::Outcome;
+use pcctl::tray;
 
 /// How often the open window looks at the mirror's state.
 const POLL: Duration = Duration::from_secs(2);
@@ -20,7 +21,10 @@ pub enum Cmd {
     Stop,
     /// New target or delay: restarts the mirror if it runs, and updates the sign-in entry if it's on.
     Change(MirrorOpts),
-    Autostart(Option<MirrorOpts>),
+    /// Start the mirror at sign-in; the tray icon runs it, so this turns that on too.
+    Autostart(bool),
+    /// Tray icon now and at every sign-in.
+    Tray(bool),
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -30,18 +34,51 @@ pub struct Snapshot {
     pub running: bool,
     /// Newest line of the mirror's log.
     pub event: Option<String>,
+    /// Set up with `pcctl audio autostart`, without the tray.
     pub autostart: Option<MirrorOpts>,
+    /// The tray's sign-in entry, and whether it starts the mirror.
+    pub tray_autostart: Option<bool>,
+    pub tray: bool,
     pub problem: String,
 }
 
-/// The mirror is a separate pcctl.exe, installed beside this program.
-fn pcctl_exe() -> Result<PathBuf, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("pcctl.exe");
-    if exe.exists() { Ok(exe) } else { Err(format!("{} not found; it runs the mirror", exe.display())) }
+/// The other programs are installed beside this one.
+fn sibling(name: &str) -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name(name);
+    if exe.exists() { Ok(exe) } else { Err(format!("{} not found", exe.display())) }
 }
 
+fn wait_until(what: &str, done: impl Fn() -> bool) -> Result<(), String> {
+    let start = Instant::now();
+    while !done() {
+        if start.elapsed() > Duration::from_secs(5) {
+            return Err(format!("{what} after 5 s"));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
+}
+
+/// In the tray process if there is one (one program less), otherwise in a hidden pcctl.exe.
 fn start(opts: &MirrorOpts) -> Result<(), String> {
-    service::start_hidden(&pcctl_exe()?, opts).map(|_| ())
+    if tray::post(tray::MSG_START_MIRROR) {
+        return wait_until("the mirror isn't running", || service::running().unwrap_or(false));
+    }
+    service::start_hidden(&sibling("pcctl.exe")?, opts).map(|_| ())
+}
+
+fn set_tray(on: bool, mirror: bool) -> Result<(), String> {
+    if on {
+        let exe = sibling("pc-control-tray.exe")?;
+        tray::set_autostart(&exe, mirror)?;
+        if !tray::running() {
+            std::process::Command::new(&exe).spawn().map_err(|e| format!("starting the tray icon failed: {e}"))?;
+        }
+    } else {
+        tray::remove_autostart()?;
+        tray::post(tray::MSG_EXIT);
+    }
+    wait_until(if on { "the tray icon isn't there" } else { "the tray icon is still there" }, || tray::running() == on)
 }
 
 fn execute(cmd: Cmd) -> Result<(), String> {
@@ -51,12 +88,16 @@ fn execute(cmd: Cmd) -> Result<(), String> {
         Cmd::Stop => service::stop().map(|_| ()),
         Cmd::Change(opts) => {
             if service::autostart()?.is_some() {
-                service::enable_autostart(&pcctl_exe()?, &opts)?;
+                service::enable_autostart(&sibling("pcctl.exe")?, &opts)?;
             }
             if service::stop()? { start(&opts) } else { Ok(()) }
         }
-        Cmd::Autostart(Some(opts)) => service::enable_autostart(&pcctl_exe()?, &opts).map(|_| ()),
-        Cmd::Autostart(None) => service::disable_autostart().map(|_| ()),
+        Cmd::Autostart(on) => {
+            // One entry at most, or two mirrors would compete at sign-in.
+            service::disable_autostart()?;
+            if on || tray::autostart()?.is_some() { set_tray(true, on) } else { Ok(()) }
+        }
+        Cmd::Tray(on) => set_tray(on, tray::autostart()? == Some(true)),
     }
 }
 
@@ -68,6 +109,8 @@ fn snapshot(io: &mut Wasapi) -> Result<Snapshot, String> {
         running,
         event: if running { service::last_event() } else { None },
         autostart: service::autostart()?.as_deref().and_then(audio::autostart_opts),
+        tray_autostart: tray::autostart()?,
+        tray: tray::running(),
         problem: String::new(),
     })
 }
@@ -95,7 +138,8 @@ pub fn run(commands: Receiver<Cmd>, emit: impl Fn(Snapshot)) {
         polls += 1;
         if let (false, Some(last), true) = (acted, &last, polls % FULL_EVERY != 0) {
             let running = service::running().unwrap_or(last.running);
-            if running == last.running && (!running || service::last_event() == last.event) {
+            let same_event = !running || service::last_event() == last.event;
+            if running == last.running && same_event && tray::running() == last.tray {
                 continue;
             }
         }

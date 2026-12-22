@@ -149,6 +149,9 @@ fn serve(mut s: TcpStream, script: &Script, state: &Mutex<State>) -> std::io::Re
             packet::LOAD_PROFILE => {
                 let name = payload.strip_suffix(&[0]).unwrap_or(&payload);
                 st.loaded_profiles.push(String::from_utf8_lossy(name).into_owned());
+                // OpenRGB 1.1: "about to load" and "loaded", unasked.
+                reply(&mut s, 159, payload.as_slice())?;
+                reply(&mut s, 158, &[])?;
             }
             packet::UPDATE_MODE => {
                 if !script.ignore_writes {

@@ -74,3 +74,24 @@ fn loading_a_profile_through_the_sdk_changes_the_ram() {
         "loading the profile through the SDK didn't change the RAM"
     );
 }
+
+#[test]
+#[ignore = "changes the real RAM lighting; run with PCCTL_HW=1"]
+fn a_saved_preset_restores_the_real_ram() {
+    if !enabled() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("pcctl-hw-preset-{}", std::process::id()));
+    let mut client = connect();
+    let (index, before) = ram(&mut client);
+    let saved = pcctl::preset::save_current(&mut client, &dir, "test");
+    let changed = openrgb::apply(&mut client, Target::Ram, &Change::Color(Color::new(255, 120, 0)));
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    let applied = pcctl::preset::apply(&mut client, dir.join("test.toml").to_str().unwrap());
+    let after = client.controller(index).unwrap();
+    restore(&mut client, index, &before);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(saved.is_ok() && changed.is_ok(), "{saved:?} {changed:?}");
+    assert!(applied.iter().all(|(_, o)| o.is_ok()), "{applied:?}");
+    assert_eq!((after.active_mode, after.colors), (before.active_mode, before.colors));
+}

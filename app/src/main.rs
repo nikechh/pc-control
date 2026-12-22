@@ -5,7 +5,6 @@
 
 mod audio;
 mod color;
-mod config;
 mod lighting;
 
 use std::cell::RefCell;
@@ -14,12 +13,14 @@ use std::rc::Rc;
 use std::sync::mpsc::{self, Sender};
 
 use color::Hsv;
-use config::Config;
 use lighting::{Update, TARGETS};
-use pcctl::audio::MirrorOpts;
 use pcctl::hyperx::{Setting, AUTO_OFF_MINUTES};
 use pcctl::openrgb::{Change, Color, Target, DEFAULT_ADDR};
 use pcctl::report::Outcome;
+use pcctl::settings::{Hotkey as Keys, Settings as Config, ACTIONS};
+use pcctl::{preset, tray};
+use slint::winit_030::winit::event::{ElementState, WindowEvent};
+use slint::winit_030::winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
 use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 
@@ -57,6 +58,9 @@ struct Ui {
     selected: usize,
     picked: Hsv,
     audio_state: audio::Snapshot,
+    held: ModifiersState,
+    /// Index into ACTIONS while its new hotkey is being pressed.
+    recording: Option<usize>,
 }
 
 thread_local! {
@@ -143,11 +147,30 @@ impl Ui {
                     self.results[i] = Some(outcome);
                 }
             }
-            Update::Preset { name, outcome } => {
-                let failed = matches!(outcome, Outcome::Failed(_));
-                self.view.app().set_preset_problem(if failed { outcome.detail().into() } else { "".into() });
-                self.active_preset = if failed { String::new() } else { name };
-                self.results = [Some(outcome.clone()), Some(outcome.clone()), Some(outcome)];
+            Update::Saved { name, outcome } => {
+                let app = self.view.app();
+                let ok = outcome.is_ok();
+                app.set_save_problem(if ok { "".into() } else { outcome.detail().into() });
+                app.set_saved(if ok { format!("Saved \"{name}\".").into() } else { "".into() });
+                app.set_name_taken(ok);
+                if ok {
+                    self.presets = preset::names();
+                    // The devices are read right after this, which gives the tile its colors.
+                    self.active_preset = name;
+                }
+            }
+            Update::Preset { name, results } => {
+                let failed: Vec<_> = results.iter().filter(|(_, o)| matches!(o, Outcome::Failed(_))).map(|(_, o)| o.detail()).collect();
+                self.view.app().set_preset_problem(failed.join("; ").into());
+                self.active_preset = if failed.is_empty() { name } else { String::new() };
+                self.results = Default::default();
+                for (target, outcome) in results {
+                    for (i, t) in TARGETS.iter().enumerate() {
+                        if target.is_none_or(|only| only == *t) {
+                            self.results[i] = Some(outcome.clone());
+                        }
+                    }
+                }
             }
         }
         self.show_lighting();
@@ -289,10 +312,6 @@ impl Ui {
 
     // ----- audio -----
 
-    fn opts(&self) -> MirrorOpts {
-        MirrorOpts { to: self.config.target.clone(), delay_ms: self.config.delay_ms, wait: true, log: true, ..Default::default() }
-    }
-
     fn on_audio(&mut self, state: audio::Snapshot) {
         // The sign-in entry is the best guess for an output that was never picked here.
         if self.config.target.is_empty() {
@@ -344,7 +363,8 @@ impl Ui {
         app.set_mirror_level(level);
         app.set_mirror_reason(reason.into());
         app.set_delay(self.config.delay_ms as f32);
-        app.set_autostart(s.autostart.is_some());
+        app.set_autostart(s.autostart.is_some() || s.tray_autostart == Some(true));
+        app.set_tray(s.tray);
         app.set_audio_problem(s.problem.as_str().into());
     }
 
@@ -360,6 +380,64 @@ impl Ui {
             self.view.app().set_audio_problem("Choose an output under Audio first.".into());
         }
         missing
+    }
+
+    // ----- hotkeys -----
+
+    fn show_hotkeys(&self) {
+        let keys = self.config.hotkeys();
+        let rows = ACTIONS.iter().enumerate().map(|(i, (_, action, _))| Hotkey {
+            action: (*action).into(),
+            keys: keys[i].to_string().into(),
+            recording: self.recording == Some(i),
+        });
+        self.view.app().set_hotkeys(model(rows.collect()));
+    }
+
+    /// Lets the tray take the hotkeys (again) and says which ones it couldn't get.
+    fn register_hotkeys(&self) {
+        let taken = if self.demo { 0 } else { tray::reload_hotkeys() };
+        let keys = self.config.hotkeys();
+        let names: Vec<_> = (0..keys.len()).filter(|i| taken & 1 << i != 0).map(|i| keys[i].to_string()).collect();
+        let problem = match names.as_slice() {
+            [] => String::new(),
+            names => format!("Another program already uses {}. Choose different keys.", names.join(", ")),
+        };
+        self.view.app().set_hotkey_problem(problem.into());
+    }
+
+    fn record(&mut self, action: Option<usize>) {
+        self.recording = action;
+        if action.is_some() {
+            // Otherwise pressing a hotkey that's in use would run it.
+            tray::post(tray::MSG_PAUSE_HOTKEYS);
+            self.view.app().set_hotkey_problem("".into());
+        } else {
+            self.register_hotkeys();
+        }
+        self.show_hotkeys();
+    }
+
+    /// A key was pressed while recording.
+    fn recorded(&mut self, action: usize, code: KeyCode) {
+        if code == KeyCode::Escape {
+            return self.record(None);
+        }
+        if is_modifier(code) {
+            return;
+        }
+        let app = self.view.app();
+        let Some(keys) = pressed(code, self.held) else {
+            app.set_hotkey_problem("Use Ctrl or Alt together with a letter, a digit or F1 to F12.".into());
+            return;
+        };
+        if let Some(other) = self.config.hotkeys().iter().enumerate().position(|(i, k)| i != action && *k == keys) {
+            app.set_hotkey_problem(format!("{keys} is already used for \"{}\".", ACTIONS[other].1).into());
+            return;
+        }
+        self.config.hotkeys.insert(ACTIONS[action].0.into(), keys.to_string());
+        self.save();
+        self.record(None);
     }
 
     // ----- headset -----
@@ -426,7 +504,8 @@ fn connect_callbacks(app: &App) {
             if ui.audio_state.running {
                 ui.send_audio(audio::Cmd::Stop);
             } else if !ui.need_target() {
-                ui.send_audio(audio::Cmd::Start(ui.opts()));
+                ui.save(); // the tray reads the output from the file
+                ui.send_audio(audio::Cmd::Start(ui.config.mirror_opts()));
             }
         })
     });
@@ -437,7 +516,7 @@ fn connect_callbacks(app: &App) {
                 ui.config.target = output.name.clone();
                 ui.save();
                 ui.show_audio();
-                ui.send_audio(audio::Cmd::Change(ui.opts()));
+                ui.send_audio(audio::Cmd::Change(ui.config.mirror_opts()));
             }
         })
     });
@@ -448,17 +527,18 @@ fn connect_callbacks(app: &App) {
                 ui.config.delay_ms = ms;
                 ui.save();
                 if !ui.config.target.is_empty() {
-                    ui.send_audio(audio::Cmd::Change(ui.opts()));
+                    ui.send_audio(audio::Cmd::Change(ui.config.mirror_opts()));
                 }
             }
         })
     });
     app.on_toggle_autostart(|| {
         with_ui(|ui| {
-            if ui.audio_state.autostart.is_some() {
-                ui.send_audio(audio::Cmd::Autostart(None));
+            if ui.view.app().get_autostart() {
+                ui.send_audio(audio::Cmd::Autostart(false));
             } else if !ui.need_target() {
-                ui.send_audio(audio::Cmd::Autostart(Some(ui.opts())));
+                ui.save();
+                ui.send_audio(audio::Cmd::Autostart(true));
             }
         })
     });
@@ -476,6 +556,20 @@ fn connect_callbacks(app: &App) {
             if let Some(minutes) = AUTO_OFF_MINUTES.get(i.max(0) as usize) {
                 ui.send_headset(Setting::AutoOff(*minutes));
             }
+        })
+    });
+    app.on_toggle_tray(|| with_ui(|ui| ui.send_audio(audio::Cmd::Tray(!ui.audio_state.tray))));
+    app.on_record_hotkey(|i| with_ui(|ui| ui.record(usize::try_from(i).ok().filter(|i| *i < ACTIONS.len()))));
+    app.on_name_edited(|name| {
+        with_ui(|ui| {
+            let app = ui.view.app();
+            app.set_name_taken(ui.presets.iter().any(|p| p.eq_ignore_ascii_case(&name)));
+            app.set_saved("".into());
+        })
+    });
+    app.on_save_preset(|name| {
+        with_ui(|ui| {
+            let _ = ui.lighting.send(lighting::Cmd::SavePreset(name.trim().to_string()));
         })
     });
     app.on_open_presets(|| {
@@ -509,7 +603,7 @@ fn fill_demo(ui: &mut Ui) {
     let sets = [["#1F5BFF", "#1F5BFF", "#7A3CFF"], ["#FF9A3C", "#7A2D00", "#7A2D00"], ["#E9F1FF", "#0C1220", "#0C1220"], ["#FF2A3D", "#FF2A3D", "#FF6A00"]];
     ui.config.colors = ui.presets.iter().cloned().zip(sets.map(|s| s.map(String::from).to_vec())).collect();
     ui.config.target = "MAG 274QRFW (NVIDIA High Definition Audio)".into();
-    ui.on_lighting(Update::Preset { name: "default".into(), outcome: Outcome::Ok("demo".into()) });
+    ui.on_lighting(Update::Preset { name: "default".into(), results: vec![(None, Outcome::Ok("demo".into()))] });
     ui.on_lighting(Update::Devices(Ok(vec![
         device("Kingston Fury Beast DDR4", 20, "Direct", &ram, "#1F5BFF", false),
         device("Gigabyte GeForce RTX 5070 Ti Aero OC", 1, "Direct", &["Direct", "Static", "Rainbow"], "#1F5BFF", true),
@@ -528,6 +622,64 @@ fn fill_demo(ui: &mut Ui) {
     app.set_headset_line("not charging · mic live".into());
     app.set_sidetone(0);
     app.set_auto_off(2);
+    app.set_tray(true);
+}
+
+fn is_modifier(code: KeyCode) -> bool {
+    let name = format!("{code:?}"); // "ControlLeft", "AltRight"
+    ["Control", "Alt", "Shift", "Super"].iter().any(|m| name.starts_with(m))
+}
+
+/// The hotkey for a key pressed while `held` is down; `None` if it can't be one.
+fn pressed(code: KeyCode, held: ModifiersState) -> Option<Keys> {
+    let name = format!("{code:?}"); // "KeyA", "Digit1", "F5"
+    let key = name.strip_prefix("Key").or(name.strip_prefix("Digit")).unwrap_or(&name);
+    let modifiers = [(held.control_key(), "Ctrl+"), (held.alt_key(), "Alt+"), (held.shift_key(), "Shift+")];
+    let text: String = modifiers.iter().filter(|(on, _)| *on).map(|(_, m)| *m).chain([key]).collect();
+    Keys::parse(&text)
+}
+
+/// Alt shows the hotkeys; while one is being recorded, keys go to it instead of the page.
+fn on_key(event: &WindowEvent) -> EventResult {
+    let mut result = EventResult::Propagate;
+    with_ui(|ui| match event {
+        WindowEvent::ModifiersChanged(m) => {
+            ui.held = m.state();
+            ui.view.app().set_alt(ui.held.alt_key());
+        }
+        WindowEvent::Focused(false) => {
+            ui.view.app().set_alt(false);
+            if ui.recording.is_some() {
+                ui.record(None);
+            }
+        }
+        WindowEvent::KeyboardInput { event, .. } => {
+            if let (Some(action), PhysicalKey::Code(code)) = (ui.recording, event.physical_key) {
+                result = EventResult::PreventDefault;
+                if event.state == ElementState::Pressed {
+                    ui.recorded(action, code);
+                }
+            }
+        }
+        _ => {}
+    });
+    result
+}
+
+/// Brings an open window to the front instead of opening a second one.
+fn show_open_window() -> bool {
+    use windows::core::w;
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE};
+    // winit's class name, so an Explorer window on a folder named pc-control doesn't count.
+    match unsafe { FindWindowW(w!("Window Class"), w!("pc-control")) } {
+        Ok(window) if !window.is_invalid() => unsafe {
+            if IsIconic(window).as_bool() {
+                let _ = ShowWindow(window, SW_RESTORE);
+            }
+            SetForegroundWindow(window).as_bool()
+        },
+        _ => false,
+    }
 }
 
 /// Bottom right of the screen's usable area, just above the clock.
@@ -553,6 +705,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let has = |flag: &str| args.iter().any(|a| a == flag);
     let (flyout, demo) = (has("--flyout"), has("--demo"));
 
+    if !flyout && !demo && show_open_window() {
+        return Ok(());
+    }
+
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .renderer_name("software".into())
@@ -570,6 +726,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         app.set_page(page.as_str().into());
     }
 
+    let icon = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&tray::icon_rgba(64), 64, 64);
+    app.set_icon(Image::from_rgba8(icon));
+
     let (lighting_tx, lighting_rx) = mpsc::channel();
     let (audio_tx, audio_rx) = mpsc::channel();
     let (headset_tx, headset_rx) = mpsc::channel();
@@ -580,13 +739,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         headset: headset_tx,
         config: if demo { Config::default() } else { Config::load() },
         demo,
-        presets: if demo { Vec::new() } else { lighting::preset_names() },
+        presets: if demo { Vec::new() } else { preset::names() },
         active_preset: String::new(),
         devices: Vec::new(),
         results: Default::default(),
         selected: 0,
         picked: Hsv { h: 0.0, s: 0.0, v: 1.0 },
         audio_state: Default::default(),
+        held: Default::default(),
+        recording: None,
     };
     if demo {
         fill_demo(&mut ui); // the receivers are dropped: nothing reaches a device
@@ -603,8 +764,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    ui.show_hotkeys();
+    if !flyout {
+        ui.register_hotkeys();
+    }
     match &ui.view {
         View::Main(w) => {
+            w.window().on_winit_window_event(|_, event| on_key(event));
             w.show()?;
             // Exactly as many pixels as this screen's scaling needs.
             let size = (184.0 * w.window().scale_factor()).round() as u32;
@@ -626,7 +792,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     winit::event::WindowEvent::Resized(_) => place_flyout(window),
                     _ => {}
                 }
-                EventResult::Propagate
+                on_key(event)
             });
             w.show()?;
             place_flyout(w.window());
@@ -635,4 +801,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     UI.with(|cell| *cell.borrow_mut() = Some(ui));
     slint::run_event_loop()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pressed_keys_become_hotkeys() {
+        let text = |code, held| pressed(code, held).map(|k| k.to_string());
+        let (ctrl, alt, shift) = (ModifiersState::CONTROL, ModifiersState::ALT, ModifiersState::SHIFT);
+        assert_eq!(text(KeyCode::KeyM, ctrl | alt).as_deref(), Some("Ctrl+Alt+M"));
+        assert_eq!(text(KeyCode::Digit1, alt).as_deref(), Some("Alt+1"));
+        assert_eq!(text(KeyCode::F9, ctrl | shift).as_deref(), Some("Ctrl+Shift+F9"));
+        assert_eq!(text(KeyCode::KeyM, shift), None);
+        assert_eq!(text(KeyCode::Space, ctrl), None);
+        assert!(is_modifier(KeyCode::ControlLeft) && is_modifier(KeyCode::AltRight) && !is_modifier(KeyCode::KeyA));
+    }
 }

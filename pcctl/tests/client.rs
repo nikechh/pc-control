@@ -200,3 +200,43 @@ fn unknown_profiles_are_not_sent() {
     assert!(matches!(&outcome, Outcome::Failed(m) if m.contains("available: default")), "{outcome:?}");
     assert!(server.loaded_profiles().is_empty());
 }
+
+#[test]
+fn a_saved_preset_brings_every_device_back() {
+    let dir = std::env::temp_dir().join(format!("pcctl-presets-{}", std::process::id()));
+    let mut script = Script::default();
+    // Different colors per LED must survive too.
+    script.controllers[0].colors.iter_mut().enumerate().for_each(|(i, c)| *c = Color::new(i as u8, 7, 9));
+    let direct = script.controllers[0].find_mode("Direct").unwrap();
+    script.controllers[0].active_mode = direct as i32;
+    let server = FakeServer::start(script);
+    let before = server.controllers();
+    let mut client = Client::connect(&server.addr).unwrap();
+    let outcome = pcctl::preset::save_current(&mut client, &dir, "movie");
+    assert!(outcome.is_ok(), "{outcome:?}");
+
+    for target in [Target::Ram, Target::Gpu, Target::Board] {
+        openrgb::apply(&mut client, target, &Change::Color(Color::new(1, 2, 3)));
+    }
+    assert_ne!(server.controllers()[0].colors, before[0].colors);
+    let results = pcctl::preset::apply(&mut client, dir.join("movie.toml").to_str().unwrap());
+    assert_eq!(results.len(), 3);
+    assert!(results.iter().all(|(t, o)| t.is_some() && o.is_ok()), "{results:?}");
+    for (now, before) in server.controllers().iter().zip(&before) {
+        assert_eq!(openrgb::current(now), openrgb::current(before), "{}", before.name);
+    }
+
+    for bad in ["", "a/b", "x.toml", "two words"] {
+        assert!(!pcctl::preset::save_current(&mut client, &dir, bad).is_ok(), "{bad}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_preset_made_for_other_ram_says_so() {
+    let server = FakeServer::start(Script::default());
+    let mut client = Client::connect(&server.addr).unwrap();
+    let change = Change::Colors { mode: "Direct".into(), colors: vec![Color::new(1, 1, 1); 3] };
+    let outcome = openrgb::apply(&mut client, Target::Ram, &change);
+    assert!(matches!(&outcome, Outcome::Failed(e) if e.contains("3 colors given")), "{outcome:?}");
+}

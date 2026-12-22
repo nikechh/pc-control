@@ -1,7 +1,7 @@
 use std::process::ExitCode;
 
 use pcctl::audio::log::{self, Output};
-use pcctl::audio::{self, service, wasapi, AudioIo, Event, MirrorOpts};
+use pcctl::audio::{self, service, wasapi, AudioIo, MirrorOpts};
 use pcctl::hyperx::{Headset, Setting};
 use pcctl::openrgb::{self, Change, Client, Color, Target, DEFAULT_ADDR};
 use pcctl::preset;
@@ -125,26 +125,11 @@ fn audio_mirror(args: &[&str]) -> Result<u8, String> {
 }
 
 fn run_mirror(opts: &MirrorOpts, out: &mut Output) -> Result<u8, String> {
-    let Some(_guard) = wasapi::single_instance(wasapi::MIRROR_MUTEX).map_err(|e| e.to_string())? else {
-        return Err(audio::Error::AlreadyRunning.to_string());
-    };
     let stop = wasapi::install_stop_handler().map_err(|e| e.to_string())?;
-    wasapi::watch_stop_event(wasapi::STOP_EVENT, stop).map_err(|e| e.to_string())?;
-    let mut io = wasapi::Wasapi::new().map_err(|e| e.to_string())?;
-    io.boost_thread();
-    let result = audio::mirror::run(&mut io, opts, stop, &mut |event: &Event| {
-        if *event == Event::Idle {
-            wasapi::trim_working_set(); // exit review 14A
-        }
-        out.line(&event.to_string())
-    });
-    drop(io); // release the streams before saying so
-    if let Ok(stats) = &result {
-        out.line(&format!("stopped. {}", Event::Stats(*stats)));
-    }
+    let result = service::host(opts, stop, out);
     // A console close / sign-out waits in the handler until this point (3A).
     wasapi::mark_stopped();
-    result.map(|_| 0).map_err(|e| e.to_string())
+    result.map(|()| 0)
 }
 
 fn audio_stop() -> Result<u8, String> {
@@ -262,15 +247,16 @@ fn set(target: &str, rest: &[&str]) -> Result<u8, String> {
 }
 
 fn apply(name: &str) -> Result<u8, String> {
-    let path = preset::resolve_path(name).map_err(|e| e.to_string())?;
-    let preset = preset::load(&path).map_err(|e| e.to_string())?;
     let mut report = Report::default();
-    if let Some(profile) = &preset.openrgb_profile {
-        let outcome = match connect() {
-            Ok(mut client) => openrgb::apply_profile(&mut client, profile),
-            Err(e) => Outcome::Failed(e),
-        };
-        report.push("lighting", outcome);
+    // Read the preset first: a typo shouldn't depend on OpenRGB running.
+    let path = preset::resolve_path(name).map_err(|e| e.to_string())?;
+    preset::load(&path).map_err(|e| e.to_string())?;
+    let results = match connect() {
+        Ok(mut client) => preset::apply(&mut client, name),
+        Err(e) => vec![(None, Outcome::Failed(e))],
+    };
+    for (target, outcome) in results {
+        report.push(target.map_or("lighting", |t| t.label()), outcome);
     }
     print!("{report}");
     Ok(report.exit_code())

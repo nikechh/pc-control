@@ -128,7 +128,11 @@ verify: re-fetch that controller, compare mode + colors ─► mismatch = unveri
 ### Presets (`preset.rs`)
 ```toml
 # %APPDATA%\pc-control\presets\gaming.toml
-openrgb_profile = "gaming"
+openrgb_profile = "gaming"     # a profile made in OpenRGB, and/or:
+
+[lighting.ram]                 # ram, gpu, board; what "Save as preset" writes
+mode = "Direct"
+colors = ["#FF2A3D"]           # one for all LEDs, or one per LED
 [mouse]
 dpi = 1600
 report_rate = 2000
@@ -198,7 +202,7 @@ Threat model: a personal tool on one PC. The main risks are third-party code run
    - Confirmed on hardware: loading a profile through the SDK re-applies it.
 2. **Mouse:** 8A spike first, then `hidpp.rs` with discovery, DPI, report rate; scripted-transport tests.
 3. **GUI:** Slint window: device list, color picker per zone (throttled), mode dropdown, preset apply; `measure-mem.ps1` within budget.
-   **Started 2026-12-22:** window (Home, Lighting, Audio, Settings) and `--flyout`, built to the design the user saved in the UI constructor (docs/ui/ui-research.md). Slint 1.19 software renderer measured on this PC with the real devices: window 24.4–25.1 MB working set (7 MB private), so right at the 25 MB budget; flyout 20.9 MB (3.9 private); idle CPU ~0%; usually 0.1–0.2 s to appear. Still open: tray icon and hotkeys (T3) that open the flyout, the mirror inside the tray process, and the mouse page (milestone 2).
+   **Started 2026-12-22:** window (Home, Lighting, Audio, Settings) and `--flyout`, built to the design the user saved in the UI constructor (docs/ui/ui-research.md). Slint 1.19 software renderer measured on this PC with the real devices: window 24.4–25.1 MB working set (7 MB private), so right at the 25 MB budget; flyout 20.9 MB (3.9 private); idle CPU ~0%; usually 0.1–0.2 s to appear. **Tray, same day:** `tray/` → `pc-control-tray.exe`, plain Win32 without Slint: icon, menu, flyout on click, global hotkeys, and the mirror on a thread. Measured: 1.7 MB private (2.8 MB working set), 2.3 / 7.8 MB while mirroring. Settings turns it on; its sign-in entry is `pc-control tray`. Presets saved from the window hold the colors themselves, because OpenRGB 1.1 silently drops SDK profile saves from a protocol 5 client. Still open: the mouse page (milestone 2).
 4. **Follow-ups** from TODOS.md, in order of value.
 
 **Headset — built 2026-12-22** (TODOS T2, ahead of the mouse): `pcctl headset`, with the

@@ -289,6 +289,7 @@ export component Tile inherits Rectangle {
     in property <bool> more;      // extra arrow button
     in property <string> result;
     in property <int> result-level;
+    in property <string> keys;    // its hotkey, shown while Alt is held
     callback clicked;
     callback more-clicked;
     private property <brush> fg: filled ? Theme.on-accent : Theme.ink;
@@ -322,6 +323,7 @@ export component Tile inherits Rectangle {
                     HorizontalLayout {
                         Strong { text: root.title; color: root.fg; horizontal-stretch: 1; overflow: elide; }
                         if root.result != "": Text { text: root.result; font-size: 13px; color: Theme.level(root.result-level); }
+                        if root.keys != "": Text { text: root.keys; font-size: 13px; font-weight: 600; color: root.fg; }
                     }
                     if root.line1 != "": Small { text: root.line1; color: root.fg2; wrap: no-wrap; overflow: elide; }
                     if root.line2 != "": Small { text: root.line2; color: root.fg2; wrap: no-wrap; overflow: elide; }

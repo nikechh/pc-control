@@ -1,0 +1,21 @@
+[package]
+name = "pc-control-tray"
+version = "0.1.0"
+description = "Tray icon: quick actions, hotkeys, and the audio mirror"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+pcctl = { path = "../pcctl", version = "0.1.0" }
+windows = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+winresource = { version = "0.1", default-features = false }

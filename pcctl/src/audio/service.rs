@@ -4,12 +4,38 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-use super::{autostart_command, log, wasapi, MirrorOpts};
+use super::log::Output;
+use super::{autostart_command, log, mirror, wasapi, Error, Event, MirrorOpts};
 
 const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 const START_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Runs the mirror in this process until `stop` is set or `pcctl audio stop` signals it.
+pub fn host(opts: &MirrorOpts, stop: &'static AtomicBool, out: &mut Output) -> Result<(), String> {
+    let Some(_guard) = wasapi::single_instance(wasapi::MIRROR_MUTEX).map_err(|e| e.to_string())? else {
+        return Err(Error::AlreadyRunning.to_string());
+    };
+    wasapi::watch_stop_event(wasapi::STOP_EVENT, stop).map_err(|e| e.to_string())?;
+    let mut io = wasapi::Wasapi::new().map_err(|e| e.to_string())?;
+    io.boost_thread();
+    let result = mirror::run(&mut io, opts, stop, &mut |event: &Event| {
+        if *event == Event::Idle {
+            wasapi::trim_working_set(); // exit review 14A
+        }
+        out.line(&event.to_string())
+    });
+    drop(io); // release the streams before saying so
+    match result {
+        Ok(stats) => {
+            out.line(&format!("stopped. {}", Event::Stats(stats)));
+            Ok(())
+        }
+        Err(e) => Err(e.to_string()),
+    }
+}
 
 /// The mirror holds a named mutex until it has released its streams.
 pub fn running() -> Result<bool, String> {

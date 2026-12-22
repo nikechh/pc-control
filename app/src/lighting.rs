@@ -16,6 +16,8 @@ const MIN_GAP: Duration = Duration::from_millis(50);
 pub enum Cmd {
     Refresh,
     Preset(String),
+    /// Save the current lighting under this name.
+    SavePreset(String),
     Set(Vec<Target>, Change),
 }
 
@@ -49,7 +51,9 @@ pub enum Update {
     /// `Err`: OpenRGB can't be reached at all.
     Devices(Result<Devices, String>),
     Results(Vec<(Target, Outcome)>),
-    Preset { name: String, outcome: Outcome },
+    /// `None`: the result counts for every device.
+    Preset { name: String, results: Vec<(Option<Target>, Outcome)> },
+    Saved { name: String, outcome: Outcome },
 }
 
 fn describe(c: &Controller) -> Device {
@@ -136,12 +140,16 @@ pub fn run(commands: Receiver<Cmd>, addr: &str, emit: impl Fn(Update)) {
                 emit(Update::Results(results));
             }
             Cmd::Preset(name) => {
-                let outcome = match preset::resolve_path(&name).and_then(|p| preset::load(&p)) {
-                    Ok(preset) => openrgb::apply_profile(c, preset.openrgb_profile.as_deref().unwrap_or_default()),
+                let results = preset::apply(c, &name);
+                failed = results.iter().any(|(_, o)| matches!(o, Outcome::Failed(_)));
+                emit(Update::Preset { name, results });
+            }
+            Cmd::SavePreset(name) => {
+                let outcome = match preset::presets_dir() {
+                    Ok(dir) => preset::save_current(c, &dir, &name),
                     Err(e) => Outcome::Failed(e.to_string()),
                 };
-                failed = matches!(outcome, Outcome::Failed(_));
-                emit(Update::Preset { name, outcome });
+                emit(Update::Saved { name, outcome });
             }
         }
         if color && !failed {
@@ -154,22 +162,6 @@ pub fn run(commands: Receiver<Cmd>, addr: &str, emit: impl Fn(Update)) {
         }
         emit(Update::Devices(devices));
     }
-}
-
-/// Preset names in the presets folder. A missing folder is just an empty list.
-pub fn preset_names() -> Vec<String> {
-    let Ok(dir) = preset::presets_dir() else { return Vec::new() };
-    let mut names: Vec<String> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|p| p.extension().is_some_and(|e| e == "toml"))
-        .filter_map(|p| Some(p.file_stem()?.to_str()?.to_string()))
-        .collect();
-    // "default" first, then by name.
-    names.sort_by_key(|n| (n != "default", n.to_lowercase()));
-    names
 }
 
 #[cfg(test)]

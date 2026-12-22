@@ -43,6 +43,9 @@ pub mod packet {
     pub const DEVICE_LIST_UPDATED: u32 = 100;
     pub const GET_PROFILE_LIST: u32 = 150;
     pub const LOAD_PROFILE: u32 = 152;
+    /// OpenRGB 1.1 announces profile events unasked, sometimes to older clients too:
+    /// active profile changed, loaded, about to load, list updated.
+    pub const PROFILE_EVENTS: std::ops::RangeInclusive<u32> = 157..=160;
     pub const UPDATE_LEDS: u32 = 1050;
     pub const UPDATE_MODE: u32 = 1101;
 }
@@ -206,6 +209,7 @@ impl Client {
             match id {
                 _ if id == want => return Ok(payload),
                 packet::DEVICE_LIST_UPDATED => self.list_changed = true,
+                event if packet::PROFILE_EVENTS.contains(&event) => {}
                 other => return Err(Error::Protocol(format!("expected packet {want}, got packet {other}"))),
             }
         }
@@ -316,6 +320,8 @@ pub enum Change {
     /// Solid color, using the device's Direct mode (or Static if it has none).
     Color(Color),
     Mode { name: String, color: Option<Color> },
+    /// A mode with its own colors: one for all LEDs, one per LED, or none.
+    Colors { mode: String, colors: Vec<Color> },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -332,6 +338,8 @@ pub enum ApplyError {
     NoColorMode { device: String, available: String },
     #[error("mode \"{mode}\" doesn't take a color")]
     ModeHasNoColor { mode: String },
+    #[error("{device}: {given} colors given for {takes}")]
+    ColorCount { device: String, given: usize, takes: usize },
 }
 
 /// Finds the single controller of the target's type (and location, when known).
@@ -357,6 +365,20 @@ pub fn resolve(
     }
 }
 
+/// What `apply` needs to bring this device back to how it looks now.
+pub fn current(controller: &Controller) -> Option<Change> {
+    let mode = controller.active()?;
+    let mut colors = match mode.color_kind() {
+        ColorMode::PerLed => controller.colors.clone(),
+        ColorMode::ModeSpecific => mode.colors.clone(),
+        _ => Vec::new(),
+    };
+    if colors.iter().all(|c| *c == colors[0]) {
+        colors.truncate(1);
+    }
+    Some(Change::Colors { mode: mode.name.clone(), colors })
+}
+
 struct Plan {
     mode_index: usize,
     mode: Mode,
@@ -366,39 +388,43 @@ struct Plan {
 
 fn plan(controller: &Controller, change: &Change) -> std::result::Result<Plan, ApplyError> {
     let available = || controller.modes.iter().map(|m| m.name.as_str()).collect::<Vec<_>>().join(", ");
-    let (mode_index, color) = match change {
+    let named = |name: &str| {
+        controller.find_mode(name).ok_or_else(|| ApplyError::UnknownMode {
+            device: controller.name.clone(),
+            name: name.to_string(),
+            available: available(),
+        })
+    };
+    let (mode_index, colors) = match change {
         Change::Color(color) => {
             let index = controller
                 .find_mode("Direct")
                 .or_else(|| controller.find_mode("Static"))
                 .ok_or_else(|| ApplyError::NoColorMode { device: controller.name.clone(), available: available() })?;
-            (index, Some(*color))
+            (index, vec![*color])
         }
-        Change::Mode { name, color } => {
-            let index = controller.find_mode(name).ok_or_else(|| ApplyError::UnknownMode {
-                device: controller.name.clone(),
-                name: name.clone(),
-                available: available(),
-            })?;
-            (index, *color)
-        }
+        Change::Mode { name, color } => (named(name)?, color.iter().copied().collect()),
+        Change::Colors { mode, colors } => (named(mode)?, colors.clone()),
     };
 
     let mut mode = controller.modes[mode_index].clone();
     let mut led_colors = None;
-    if let Some(color) = color {
+    if !colors.is_empty() {
+        let fill = |takes: usize| match colors.as_slice() {
+            [one] => Ok(vec![*one; takes]),
+            all if all.len() == takes => Ok(all.to_vec()),
+            all => Err(ApplyError::ColorCount { device: controller.name.clone(), given: all.len(), takes }),
+        };
         match mode.color_kind() {
-            ColorMode::PerLed => led_colors = Some(vec![color; controller.leds.len()]),
-            ColorMode::ModeSpecific => {
-                let n = mode.colors.len().max(mode.colors_min as usize).max(1);
-                mode.colors = vec![color; n];
-            }
+            ColorMode::PerLed => led_colors = Some(fill(controller.leds.len())?),
+            ColorMode::ModeSpecific => mode.colors = fill(mode.colors.len().max(mode.colors_min as usize).max(1))?,
             _ => return Err(ApplyError::ModeHasNoColor { mode: mode.name.clone() }),
         }
     }
-    let summary = match color {
-        Some(c) => format!("{} {c}", mode.name),
-        None => mode.name.clone(),
+    let summary = match colors.as_slice() {
+        [] => mode.name.clone(),
+        [one] => format!("{} {one}", mode.name),
+        all => format!("{}, {} colors", mode.name, all.len()),
     };
     Ok(Plan { mode_index, mode, led_colors, summary })
 }

@@ -3,6 +3,7 @@ import { Btn, Body, Card, Choice, Message, Choosable, Pill, Press, Select, Slide
 
 export struct Preset { name: string, colors: [color], current: bool }
 export struct Device { short: string, name: string, info: string, mode: string, color: color, hex: string, takes-color: bool, result: string, result-level: int, problem: string }
+export struct Hotkey { action: string, keys: string, recording: bool }
 
 export global App {
     in-out property <string> page: "home";
@@ -10,6 +11,11 @@ export global App {
     in property <[Preset]> presets;
     in property <string> preset-problem;
     in property <string> active-preset;
+    in property <string> save-problem;
+    in property <string> saved;
+    in property <bool> name-taken;
+    callback name-edited(string);
+    callback save-preset(string);
     in property <[Device]> devices;
     in property <string> lighting-problem;
     in property <string> lighting-command;
@@ -60,6 +66,15 @@ export global App {
     callback set-sidetone(int);
     callback set-auto-off(int);
 
+    in property <image> icon;
+    in property <bool> tray;
+    callback toggle-tray;
+    in property <bool> alt; // held right now
+    in property <[Hotkey]> hotkeys;
+    in property <string> hotkey-problem;
+    callback record-hotkey(int);
+    pure public function keys(action: int) -> string { return root.alt && root.tray && action < 6 ? root.hotkeys[action].keys : ""; }
+
     callback open-presets;
     callback open-window;
 }
@@ -72,7 +87,7 @@ component Presets inherits VerticalLayout {
         spacing: Theme.gap;
         for p[i] in App.presets: Tile {
             row: floor(i / root.columns); col: mod(i, root.columns);
-            title: p.name; colors: p.colors; tall: true; selected: p.current;
+            title: p.name; colors: p.colors; tall: true; selected: p.current; keys: i < 4 ? App.keys(i) : "";
             clicked => { App.apply-preset(p.name); }
         }
         // Keep one or two presets tile-sized instead of stretching them.
@@ -119,6 +134,7 @@ component HeadsetCard inherits Card {
         label: "Hear your own voice (sidetone)"; options: ["Off", "1", "2", "3", "4", "5"];
         current: App.sidetone; enabled: !App.headset-busy; picked(i) => { App.set-sidetone(i); }
     }
+    if root.edit && App.sidetone >= 0: Small { text: "The headset saves this level, but we haven't confirmed that you can hear a difference."; }
     if root.edit && App.sidetone >= 0: Choice {
         label: "Turn off when idle"; options: ["Never", "10 min", "20 min", "30 min"];
         current: App.auto-off; enabled: !App.headset-busy; picked(i) => { App.set-auto-off(i); }
@@ -134,8 +150,8 @@ component Home inherits VerticalLayout {
         spacing: Theme.gap;
         Row {
             Tile { title: "Lighting"; line1: App.lighting-problem != "" ? "not available" : App.active-preset != "" ? App.active-preset : "colors and effects"; clicked => { App.page = "light"; } }
-            Tile { title: "Mirror"; line1: App.mirror-word; filled: App.mirror-on; more: true; clicked => { App.toggle-mirror(); } more-clicked => { App.page = "audio"; } }
-            Tile { title: "Settings"; line1: "presets, about"; clicked => { App.page = "set"; } }
+            Tile { title: "Mirror"; line1: App.mirror-word; filled: App.mirror-on; more: true; keys: App.keys(4); clicked => { App.toggle-mirror(); } more-clicked => { App.page = "audio"; } }
+            Tile { title: "Settings"; line1: "tray icon, shortcuts, presets"; clicked => { App.page = "set"; } }
         }
     }
     GridLayout {
@@ -209,6 +225,18 @@ component Wheel inherits Rectangle {
     }
 }
 
+component SavePreset inherits Card {
+    Strong { text: "Save as preset"; }
+    Small { text: "Keeps the current lighting of all devices. Presets are on the home page and in the tray."; }
+    HorizontalLayout {
+        spacing: 8px;
+        name := LineEdit { placeholder-text: "Name, such as evening"; edited(t) => { App.name-edited(t); } accepted(t) => { App.save-preset(t); } }
+        Btn { text: App.name-taken ? "Replace" : "Save"; enabled: name.text != ""; clicked => { App.save-preset(name.text); } }
+    }
+    if App.saved != "": Small { text: App.saved; color: Theme.ok; }
+    if App.save-problem != "": Message { text: App.save-problem; }
+}
+
 component Lighting inherits HorizontalLayout {
     private property <bool> all: App.selected == App.devices.length;
     private property <Device> d: all ? { name: "All devices", info: "RAM, GPU and board together" } : App.devices[App.selected];
@@ -221,6 +249,7 @@ component Lighting inherits HorizontalLayout {
             label: "Device"; options: ["RAM", "GPU", "Board", "All"]; current: App.selected;
             picked(i) => { App.select(i); }
         }
+        SavePreset { }
     }
     VerticalLayout {
         alignment: start; horizontal-stretch: 1; preferred-width: 0;
@@ -269,16 +298,35 @@ component Audio inherits HorizontalLayout {
             Select { label: "Also play on"; options: App.targets; current: App.target; always-open: true; picked(i) => { App.set-target(i); } }
             Slide { label: "Delay on the mirror"; unit: " ms"; maximum: 2000; step: 10; value <=> App.delay; released(v) => { App.set-delay(round(v)); } }
             Small { text: "Raise it until the echo disappears. Changing it restarts the mirror."; }
-            Toggle { title: "Start the mirror at sign-in"; sub: "No window. Waits for the monitor."; on: App.autostart; toggled => { App.toggle-autostart(); } }
+            Toggle { title: "Start the mirror at sign-in"; sub: "Runs inside the tray icon. Waits for the monitor."; on: App.autostart; toggled => { App.toggle-autostart(); } }
             HorizontalLayout { alignment: start; Btn { text: "Open log file"; clicked => { App.open-log(); } } }
         }
     }
 }
 
 component Settings inherits HorizontalLayout {
+    private property <bool> show-keys;
     spacing: Theme.gap;
     VerticalLayout {
         alignment: start; horizontal-stretch: 1; preferred-width: 0;
+        Card {
+            Toggle { title: "Tray icon"; sub: "Quick actions beside the clock, also after sign-in. Runs the mirror and the shortcuts."; on: App.tray; toggled => { App.toggle-tray(); } }
+            if App.audio-problem != "": Message { text: App.audio-problem; }
+            HorizontalLayout {
+                VerticalLayout { horizontal-stretch: 1; Strong { text: "Keyboard shortcuts"; } Small { text: App.tray ? "Hold Alt on the home page to see them." : "They need the tray icon."; } }
+                VerticalLayout { alignment: center; Btn { text: root.show-keys ? "Hide" : "Show"; clicked => { root.show-keys = !root.show-keys; } } }
+            }
+            if root.show-keys: VerticalLayout {
+                spacing: 6px;
+                for h[i] in App.hotkeys: HorizontalLayout {
+                    Body { text: h.action; horizontal-stretch: 1; }
+                    Btn { text: h.recording ? "Press the keys…" : h.keys; on: h.recording; clicked => { App.record-hotkey(i); } }
+                }
+                Small { text: "Click one to change it. Esc cancels."; }
+            }
+            if App.hotkey-problem != "": Message { text: App.hotkey-problem; }
+        }
+        Rectangle { height: Theme.gap; }
         Card {
             HorizontalLayout {
                 VerticalLayout { horizontal-stretch: 1; Strong { text: "Presets folder"; } Small { text: "%APPDATA%\\pc-control\\presets"; } }
@@ -295,6 +343,7 @@ component Settings inherits HorizontalLayout {
 
 export component MainWindow inherits Window {
     title: "pc-control";
+    icon: App.icon;
     preferred-width: 1060px; preferred-height: 720px;
     min-width: 940px; min-height: 420px;
     background: Theme.window;

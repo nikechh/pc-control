@@ -46,6 +46,8 @@ T5–T8 come from the security review (PLAN.md, section "Security").
 
 ## T3. Tray icon and global hotkeys for presets
 
+**Done 2026-12-22** (`tray/`, see PLAN.md milestone 3): opt-in, 1.7 MB private memory, battery in the tooltip. Left for later: reapplying mouse settings on reconnect, if the 8A test shows it's needed.
+
 - **What:** An optional resident mode: a tray icon showing headset battery, and global hotkeys that apply presets (e.g. Ctrl+Alt+1 = "gaming").
 - **Why:** Switching presets without opening the GUI or a terminal is the daily-use convenience that the vendor tools provide.
 - **Context:** Both features need a process that keeps running, which conflicts with the "apply then exit, 0 MB when closed" design. Make it opt-in and keep it small (target < 3 MB, no Slint window loaded until opened; use the `tray-icon` crate and the Win32 `RegisterHotKey`). If the 8A mouse test shows that host-mode settings revert on sleep, this process should **also** be the mouse watcher that reapplies settings on reconnect, so there is one resident process rather than two. Measure it with `scripts/measure-mem.ps1` (15A).

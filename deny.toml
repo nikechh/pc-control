@@ -1,17 +1,35 @@
 # cargo deny check  (PLAN.md, S4): known vulnerabilities, licenses, and where crates come from.
 
 [graph]
+# pc-control only runs on Windows; Slint also lists Linux and macOS crates.
+targets = ["x86_64-pc-windows-msvc"]
 all-features = true
 
 [advisories]
 version = 2
 yanked = "deny"
+# Unmaintained, not vulnerable; both come in through Slint, with no replacement yet.
+ignore = ["RUSTSEC-2026-0441", "RUSTSEC-2026-0543"]
 
 [licenses]
 version = 2
 # Permissive licenses only; GPL dependencies would change how pc-control can be shared.
-allow = ["MIT", "Apache-2.0", "Unicode-3.0"]
+allow = ["MIT", "Apache-2.0", "Unicode-3.0", "BSD-2-Clause", "BSD-3-Clause", "BSL-1.0", "Zlib"]
 confidence-threshold = 0.9
+# Slint is used under its royalty-free desktop license: the app shows "About Slint"
+# in Settings. Only Slint's own crates may use it.
+exceptions = [
+    { allow = ["LicenseRef-Slint-Royalty-free-2.0"], crate = "i-slint-backend-selector" },
+    { allow = ["LicenseRef-Slint-Royalty-free-2.0"], crate = "i-slint-backend-winit" },
+    { allow = ["LicenseRef-Slint-Royalty-free-2.0"], crate = "i-slint-common" },
+    { allow = ["LicenseRef-Slint-Royalty-free-2.0"], crate = "i-slint-compiler" },
+    { allow = ["LicenseRef-Slint-Royalty-free-2.0"], crate = "i-slint-core" },
+    { allow = ["LicenseRef-Slint-Royalty-free-2.0"], crate = "i-slint-core-macros" },
+    { allow = ["LicenseRef-Slint-Royalty-free-2.0"], crate = "i-slint-renderer-software" },
+    { allow = ["LicenseRef-Slint-Royalty-free-2.0"], crate = "slint" },
+    { allow = ["LicenseRef-Slint-Royalty-free-2.0"], crate = "slint-build" },
+    { allow = ["LicenseRef-Slint-Royalty-free-2.0"], crate = "slint-macros" },
+]
 
 [licenses.private]
 ignore = true

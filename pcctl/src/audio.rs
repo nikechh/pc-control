@@ -5,10 +5,13 @@
 //!   drift.rs     pure ring buffer + clock-drift controller
 //!   mirror.rs    state machine over AudioIo (tested with a scripted fake)
 //!   wasapi.rs    the real AudioIo: COM/WASAPI, the only unsafe code
+//!   service.rs   the mirror as a hidden background process: start, stop, autostart
 
 pub mod drift;
 pub mod log;
 pub mod mirror;
+#[cfg(windows)]
+pub mod service;
 #[cfg(windows)]
 pub mod wasapi;
 
@@ -136,6 +139,19 @@ pub fn autostart_args(exe: &str, opts: &MirrorOpts) -> Vec<String> {
 /// string), to warn when it was moved or deleted (exit review 2A).
 pub fn autostart_exe(command: &str) -> Option<&str> {
     command.split('"').nth(3).filter(|s| !s.is_empty())
+}
+
+/// The mirror options inside a stored autostart command, so the GUI can show
+/// which output and delay it uses. The inverse of [`autostart_command`].
+pub fn autostart_opts(command: &str) -> Option<MirrorOpts> {
+    let (_, args) = command.split_once(" audio mirror ")?;
+    // Odd pieces are the quoted values; the rest is flags separated by spaces.
+    let args: Vec<&str> = args
+        .split('"')
+        .enumerate()
+        .flat_map(|(i, piece)| if i % 2 == 1 { vec![piece] } else { piece.split_whitespace().collect() })
+        .collect();
+    MirrorOpts::parse(&args).ok()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -496,6 +512,8 @@ mod tests {
         assert_eq!(MirrorOpts::parse(&again).unwrap(), MirrorOpts { wait: true, log: true, ..o.clone() });
         let command = autostart_command(r"C:\Windows\System32\conhost.exe", exe, &o);
         assert_eq!(autostart_exe(&command), Some(exe));
+        assert_eq!(autostart_opts(&command), Some(MirrorOpts { wait: true, log: true, ..o }));
+        assert_eq!(autostart_opts("something else"), None);
         assert_eq!(autostart_exe("something else"), None);
         assert_eq!(autostart_exe(r#""C:\conhost.exe" --headless"#), None);
     }

@@ -1,0 +1,344 @@
+import { AboutSlint, LineEdit, ScrollView } from "std-widgets.slint";
+import { Btn, Body, Card, Choice, Message, Choosable, Pill, Press, Select, Slide, Small, Strong, Theme, Tile, Toggle } from "blocks.slint";
+
+export struct Preset { name: string, colors: [color], current: bool }
+export struct Device { short: string, name: string, info: string, mode: string, color: color, hex: string, takes-color: bool, result: string, result-level: int, problem: string }
+
+export global App {
+    in-out property <string> page: "home";
+
+    in property <[Preset]> presets;
+    in property <string> preset-problem;
+    in property <string> active-preset;
+    in property <[Device]> devices;
+    in property <string> lighting-problem;
+    in property <string> lighting-command;
+    in-out property <int> selected: 0; // devices.length = all of them
+    in property <[Choosable]> modes;
+    in property <int> mode: -1;
+    in property <bool> picker: true;
+    in property <image> wheel;
+    in property <float> hue;       // 0–360
+    in property <float> strength;  // 0–1
+    in-out property <float> brightness: 100;
+    in property <color> picked;
+    in property <string> hex;
+    in property <[color]> swatches;
+    callback apply-preset(string);
+    callback select(int);
+    callback set-mode(int);
+    callback wheel-at(float, float);
+    callback bright(float);
+    callback set-hex(string);
+    callback set-swatch(color);
+
+    in property <bool> mirror-on;
+    in property <bool> mirror-busy;
+    in property <string> mirror-word: "Off";
+    in property <string> mirror-reason;
+    in property <int> mirror-level;
+    in property <string> source;
+    in property <string> target-name;
+    in property <[Choosable]> targets;
+    in property <int> target: -1;
+    in-out property <float> delay;
+    in property <bool> autostart;
+    in property <string> audio-problem;
+    callback toggle-mirror;
+    callback set-target(int);
+    callback set-delay(int);
+    callback toggle-autostart;
+    callback open-log;
+
+    in property <bool> headset;
+    in property <string> battery;
+    in property <string> headset-line;
+    in property <int> sidetone: -1;
+    in property <int> auto-off: -1;
+    in property <bool> headset-busy;
+    in property <string> headset-problem;
+    callback set-sidetone(int);
+    callback set-auto-off(int);
+
+    callback open-presets;
+    callback open-window;
+}
+
+component Presets inherits VerticalLayout {
+    in property <int> columns: 4;
+    spacing: Theme.gap;
+    if App.preset-problem != "": Message { text: App.preset-problem; }
+    GridLayout {
+        spacing: Theme.gap;
+        for p[i] in App.presets: Tile {
+            row: floor(i / root.columns); col: mod(i, root.columns);
+            title: p.name; colors: p.colors; tall: true; selected: p.current;
+            clicked => { App.apply-preset(p.name); }
+        }
+        // Keep one or two presets tile-sized instead of stretching them.
+        for i in max(0, root.columns - App.presets.length): Rectangle { row: 0; col: App.presets.length + i; preferred-width: 0; min-width: 130px; horizontal-stretch: 1; }
+    }
+}
+
+component LightingProblem inherits Message { text: App.lighting-problem; command: App.lighting-command; level: 3; }
+
+component End inherits Rectangle {
+    in property <string> title;
+    in property <string> sub;
+    background: Theme.window; border-radius: 8px; border-width: 1px; border-color: Theme.line;
+    horizontal-stretch: 1; preferred-width: 0; min-width: 90px;
+    VerticalLayout {
+        padding: 9px; spacing: 1px;
+        Strong { text: root.title; horizontal-alignment: center; overflow: elide; }
+        Small { text: root.sub; horizontal-alignment: center; wrap: no-wrap; overflow: elide; }
+    }
+}
+
+component Mirror inherits Card {
+    Toggle { title: "Audio mirror"; on: App.mirror-on; enabled: !App.mirror-busy; toggled => { App.toggle-mirror(); } }
+    HorizontalLayout {
+        spacing: 8px;
+        End { title: App.source; sub: "default output"; }
+        Text { text: "→"; font-size: 20px; vertical-alignment: center; color: App.mirror-level == 1 ? Theme.ok : Theme.muted; }
+        End { title: App.target-name == "" ? "Not chosen" : App.target-name; sub: "mirror"; }
+    }
+    HorizontalLayout { alignment: start; Pill { text: App.mirror-word; level: App.mirror-level; } }
+    if App.mirror-reason != "": Small { text: App.mirror-reason; }
+    if App.audio-problem != "": Message { text: App.audio-problem; }
+}
+
+component HeadsetCard inherits Card {
+    in property <bool> edit;
+    HorizontalLayout {
+        Strong { text: "HyperX Cloud III Wireless"; horizontal-stretch: 1; }
+        if App.battery != "": Pill { text: App.battery; }
+    }
+    if App.headset-line != "": Small { text: App.headset-line; }
+    if App.headset-problem != "": Message { text: App.headset-problem; }
+    if root.edit && App.sidetone >= 0: Choice {
+        label: "Hear your own voice (sidetone)"; options: ["Off", "1", "2", "3", "4", "5"];
+        current: App.sidetone; enabled: !App.headset-busy; picked(i) => { App.set-sidetone(i); }
+    }
+    if root.edit && App.sidetone >= 0: Choice {
+        label: "Turn off when idle"; options: ["Never", "10 min", "20 min", "30 min"];
+        current: App.auto-off; enabled: !App.headset-busy; picked(i) => { App.set-auto-off(i); }
+    }
+}
+
+component Home inherits VerticalLayout {
+    spacing: Theme.gap;
+    alignment: start;
+    if App.lighting-problem != "": LightingProblem { }
+    Presets { }
+    GridLayout {
+        spacing: Theme.gap;
+        Row {
+            Tile { title: "Lighting"; line1: App.lighting-problem != "" ? "not available" : App.active-preset != "" ? App.active-preset : "colors and effects"; clicked => { App.page = "light"; } }
+            Tile { title: "Mirror"; line1: App.mirror-word; filled: App.mirror-on; more: true; clicked => { App.toggle-mirror(); } more-clicked => { App.page = "audio"; } }
+            Tile { title: "Settings"; line1: "presets, about"; clicked => { App.page = "set"; } }
+        }
+    }
+    GridLayout {
+        spacing: Theme.gap;
+        for d[i] in App.devices: Tile {
+            row: 0; col: i;
+            title: d.short; line1: d.name; line2: d.problem != "" ? d.problem : d.mode + (d.takes-color ? " · " + d.hex : "");
+            colors: [d.color]; result: d.result; result-level: d.result-level;
+            clicked => { App.select(i); App.page = "light"; }
+        }
+    }
+    HeadsetCard { }
+}
+
+component Part inherits Press {
+    in property <int> index;
+    border-radius: 5px;
+    border-width: 2px;
+    border-color: App.selected == index || App.selected == App.devices.length ? white : #6b6370;
+    clicked => { App.select(index); }
+}
+
+// This PC in its current colors. Plain rectangles: cheap to draw on the CPU.
+component Picture inherits Rectangle {
+    private property <color> ram: App.devices.length > 0 ? App.devices[0].color : #555;
+    private property <color> gpu: App.devices.length > 1 ? App.devices[1].color : #555;
+    private property <color> board: App.devices.length > 2 ? App.devices[2].color : #555;
+    height: 284px;
+    min-width: 430px;
+    case := Rectangle {
+        width: 424px; height: 284px; background: #221e26; border-radius: 12px; border-width: 10px; border-color: #17141a;
+        Part {
+            index: 2; x: 32px; y: 26px; width: 292px; height: 232px;
+            background: #302a35.mix(root.board, 0.84);
+            Rectangle { x: 18px; y: 18px; width: 5px; height: 84px; border-radius: 2px; background: root.board; }
+            for i in 3: Rectangle { x: 44px + i * 68px; y: 208px; width: 60px; height: 8px; border-radius: 3px; background: root.board; }
+            Rectangle { x: 60px; y: 24px; width: 84px; height: 84px; border-radius: 42px; background: #3b3440; border-width: 7px; border-color: #18151b;
+                Rectangle { width: 18px; height: 18px; border-radius: 9px; background: #18151b; } }
+        }
+        Part {
+            index: 0; x: 204px; y: 48px; width: 98px; height: 122px;
+            for s in 2: Rectangle {
+                x: 10px + s * 50px; y: 4px; width: 26px; height: 114px; border-radius: 3px; background: #0f0d11;
+                for l in 10: Rectangle { x: 8px; y: 4px + l * 11px; width: 9px; height: 9px; border-radius: 2px; background: root.ram; }
+            }
+        }
+        Part {
+            index: 1; x: 44px; y: 178px; width: 318px; height: 46px; background: #dcd8de;
+            Rectangle { x: 10px; y: 8px; width: 298px; height: 7px; border-radius: 3px; background: root.gpu; }
+            for f in 3: Rectangle { x: 54px + f * 80px; y: 20px; width: 20px; height: 20px; border-radius: 10px; background: #9d96a2; }
+        }
+        Text { x: 306px; y: 60px; text: "RAM"; color: #d8d2dc; font-size: 13px; font-weight: 600; }
+        Text { x: 368px; y: 192px; text: "GPU"; color: #d8d2dc; font-size: 13px; font-weight: 600; }
+        Text { x: 330px; y: 240px; text: "Board"; color: #d8d2dc; font-size: 13px; font-weight: 600; }
+    }
+}
+
+component Wheel inherits Rectangle {
+    width: 184px; height: 184px;
+    Image { source: App.wheel; width: 100%; height: 100%; }
+    Rectangle {
+        x: parent.width / 2 * (1 + App.strength * cos(App.hue * 1deg)) - 9px;
+        y: parent.height / 2 * (1 + App.strength * sin(App.hue * 1deg)) - 9px;
+        width: 18px; height: 18px; border-radius: 9px; border-width: 3px; border-color: white; background: App.picked;
+        drop-shadow-blur: 3px; drop-shadow-color: #000000a0;
+    }
+    TouchArea {
+        function at() { App.wheel-at(self.mouse-x / self.width * 2 - 1, self.mouse-y / self.height * 2 - 1); }
+        pointer-event(e) => { if (e.kind == PointerEventKind.down) { self.at(); } }
+        moved => { self.at(); }
+    }
+}
+
+component Lighting inherits HorizontalLayout {
+    private property <bool> all: App.selected == App.devices.length;
+    private property <Device> d: all ? { name: "All devices", info: "RAM, GPU and board together" } : App.devices[App.selected];
+    spacing: Theme.gap;
+    VerticalLayout {
+        spacing: Theme.gap; alignment: start; horizontal-stretch: 1; preferred-width: 0;
+        if App.lighting-problem != "": LightingProblem { }
+        Picture { }
+        Choice {
+            label: "Device"; options: ["RAM", "GPU", "Board", "All"]; current: App.selected;
+            picked(i) => { App.select(i); }
+        }
+    }
+    VerticalLayout {
+        alignment: start; horizontal-stretch: 1; preferred-width: 0;
+        Card {
+            VerticalLayout {
+                spacing: 2px;
+                HorizontalLayout {
+                    Strong { text: d.name; horizontal-stretch: 1; overflow: elide; }
+                    if d.result != "": Text { text: d.result; font-size: 13px; color: Theme.level(d.result-level); }
+                }
+                Small { text: d.info; }
+            }
+            if d.problem != "": Message { text: d.problem; }
+            Select { label: "Effect"; options: App.modes; current: App.mode; picked(i) => { App.set-mode(i); } }
+            if !App.picker: Small { text: "This effect picks its own colors. Choose Direct or Static to set one."; }
+            if App.picker: HorizontalLayout {
+                spacing: 16px;
+                VerticalLayout { alignment: center; Wheel { } }
+                VerticalLayout {
+                    spacing: 10px; alignment: center; horizontal-stretch: 1;
+                    Slide { label: "Brightness"; unit: "%"; value <=> App.brightness; moved(v) => { App.bright(v); } }
+                    VerticalLayout {
+                        spacing: 5px;
+                        Small { text: "Hex"; }
+                        LineEdit { text: App.hex; accepted(t) => { App.set-hex(t); } }
+                    }
+                }
+            }
+            if App.picker: HorizontalLayout {
+                spacing: 7px; alignment: start;
+                for c in App.swatches: Press {
+                    width: 30px; height: 30px; border-radius: 7px; background: c; border-width: 1px; border-color: Theme.line;
+                    clicked => { App.set-swatch(c); }
+                }
+            }
+        }
+    }
+}
+
+component Audio inherits HorizontalLayout {
+    spacing: Theme.gap;
+    VerticalLayout { spacing: Theme.gap; alignment: start; horizontal-stretch: 1; preferred-width: 0; Mirror { } HeadsetCard { edit: true; } }
+    VerticalLayout {
+        alignment: start; horizontal-stretch: 1; preferred-width: 0;
+        Card {
+            Select { label: "Also play on"; options: App.targets; current: App.target; always-open: true; picked(i) => { App.set-target(i); } }
+            Slide { label: "Delay on the mirror"; unit: " ms"; maximum: 2000; step: 10; value <=> App.delay; released(v) => { App.set-delay(round(v)); } }
+            Small { text: "Raise it until the echo disappears. Changing it restarts the mirror."; }
+            Toggle { title: "Start the mirror at sign-in"; sub: "No window. Waits for the monitor."; on: App.autostart; toggled => { App.toggle-autostart(); } }
+            HorizontalLayout { alignment: start; Btn { text: "Open log file"; clicked => { App.open-log(); } } }
+        }
+    }
+}
+
+component Settings inherits HorizontalLayout {
+    spacing: Theme.gap;
+    VerticalLayout {
+        alignment: start; horizontal-stretch: 1; preferred-width: 0;
+        Card {
+            HorizontalLayout {
+                VerticalLayout { horizontal-stretch: 1; Strong { text: "Presets folder"; } Small { text: "%APPDATA%\\pc-control\\presets"; } }
+                VerticalLayout { alignment: center; Btn { text: "Open"; clicked => { App.open-presets(); } } }
+            }
+            HorizontalLayout {
+                VerticalLayout { horizontal-stretch: 1; Strong { text: "OpenRGB"; } Small { text: "127.0.0.1:6742"; } }
+                VerticalLayout { alignment: center; Pill { text: App.lighting-problem == "" ? "OK" : "Problem"; level: App.lighting-problem == "" ? 1 : 3; } }
+            }
+        }
+    }
+    VerticalLayout { alignment: start; horizontal-stretch: 1; preferred-width: 0; Card { Strong { text: "About pc-control"; } AboutSlint { height: 130px; } } }
+}
+
+export component MainWindow inherits Window {
+    title: "pc-control";
+    preferred-width: 1060px; preferred-height: 720px;
+    min-width: 940px; min-height: 420px;
+    background: Theme.window;
+    default-font-family: "Segoe UI";
+    default-font-size: 14px;
+    ScrollView {
+        VerticalLayout {
+            padding: Theme.pad; spacing: Theme.gap; alignment: start;
+            if App.page != "home": HorizontalLayout {
+                spacing: 10px; alignment: start;
+                Btn { text: "‹ Back"; clicked => { App.page = "home"; } }
+                Body { font-size: 19px; font-weight: 600; text: App.page == "light" ? "Lighting" : App.page == "audio" ? "Audio" : "Settings"; }
+            }
+            if App.page == "home": Home { }
+            if App.page == "light": Lighting { }
+            if App.page == "audio": Audio { }
+            if App.page == "set": Settings { }
+        }
+    }
+}
+
+// Quick actions only; everything else is in the window.
+export component Flyout inherits Window {
+    title: "pc-control quick actions";
+    no-frame: true; always-on-top: true;
+    width: 370px;
+    background: Theme.window;
+    default-font-family: "Segoe UI";
+    default-font-size: 14px;
+    callback dismiss;
+    forward-focus: keys;
+    keys := FocusScope {
+        key-pressed(e) => { if (e.text == Key.Escape) { root.dismiss(); return accept; } reject }
+        VerticalLayout {
+            padding: Theme.pad; spacing: Theme.gap;
+            HorizontalLayout {
+                Strong { text: "pc-control"; }
+                Small { text: "  " + App.active-preset; horizontal-stretch: 1; }
+                Btn { text: "Open full window"; clicked => { App.open-window(); } }
+            }
+            if App.lighting-problem != "": LightingProblem { }
+            Presets { columns: 2; }
+            Mirror { }
+        }
+        Rectangle { border-width: 1px; border-color: Theme.line; }
+    }
+}

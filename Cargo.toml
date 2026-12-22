@@ -1,5 +1,5 @@
 [workspace]
-members = ["pcctl"]
+members = ["app", "pcctl"]
 resolver = "2"
 
 [workspace.package]

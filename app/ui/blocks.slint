@@ -1,0 +1,359 @@
+// Every kind of control exists once, here. Pages combine and style them; they
+// never define their own.
+import { Palette, ScrollView } from "std-widgets.slint";
+
+export struct Choosable { title: string, sub: string, icon: string, tag: string, disabled: bool }
+
+// Colors follow Windows: light/dark and the accent both come from the system palette.
+export global Theme {
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    out property <color> window: dark ? #211e23 : #f6f4f6;
+    out property <color> card: dark ? #2d2930 : #ffffff;
+    out property <color> hover: dark ? #38333b : #ece9ed;
+    out property <color> line: dark ? #453f48 : #dcd7de;
+    out property <color> ink: dark ? #f3eff4 : #1c191e;
+    out property <color> muted: dark ? #b5adb8 : #615b64;
+    out property <brush> accent: Palette.accent-background;
+    out property <brush> on-accent: Palette.accent-foreground;
+    out property <color> ok: dark ? #6fcf97 : #17693f;
+    out property <color> warn: dark ? #f0b457 : #855000;
+    out property <color> bad: dark ? #ff9a8c : #a92a1c;
+    out property <color> warn-soft: dark ? #40300f : #fbeccd;
+    out property <color> bad-soft: dark ? #472019 : #fbe2de;
+    out property <length> gap: 12px;
+    out property <length> pad: 14px;
+    // 0 plain, 1 ok, 2 warning, 3 error
+    public pure function level(l: int) -> color { l == 1 ? ok : l == 2 ? warn : l == 3 ? bad : ink }
+    public pure function level-soft(l: int) -> color { l == 2 ? warn-soft : l == 3 ? bad-soft : hover }
+}
+
+export component Body inherits Text { color: Theme.ink; font-size: 14px; vertical-alignment: center; }
+export component Small inherits Text { color: Theme.muted; font-size: 13px; vertical-alignment: center; wrap: word-wrap; }
+export component Strong inherits Body { font-weight: 600; }
+
+// Anything clickable: pointer, Tab + Enter/Space, focus ring, disabled state.
+export component Press inherits Rectangle {
+    in property <bool> enabled: true;
+    out property <bool> hovered: enabled && touch.has-hover;
+    callback clicked;
+    border-radius: 6px;
+    opacity: enabled ? 1 : 0.5;
+    @children
+    scope := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (e.text == " " || e.text == Key.Return) { root.clicked(); return accept; }
+            reject
+        }
+        touch := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+    }
+    if scope.has-focus: Rectangle { border-radius: root.border-radius; border-width: 2px; border-color: Theme.accent; }
+}
+
+export component Btn inherits Press {
+    in property <string> text;
+    in property <bool> on;
+    background: on ? Theme.accent : self.hovered ? Theme.hover : Theme.card;
+    border-width: 1px;
+    border-color: on ? Theme.accent : Theme.line;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    HorizontalLayout {
+        padding: 7px; padding-left: 12px; padding-right: 12px;
+        Body { text: root.text; color: root.on ? Theme.on-accent : Theme.ink; horizontal-alignment: center; }
+    }
+}
+
+export component Card inherits Rectangle {
+    background: Theme.card;
+    border-width: 1px;
+    border-color: Theme.line;
+    border-radius: 8px;
+    vertical-stretch: 0;
+    VerticalLayout { padding: Theme.pad; spacing: 10px; @children }
+}
+
+export component Pill inherits Rectangle {
+    in property <string> text;
+    in property <int> level;
+    background: Theme.level-soft(level);
+    border-radius: 11px;
+    height: 23px;
+    horizontal-stretch: 0;
+    HorizontalLayout {
+        padding-left: 9px; padding-right: 9px;
+        Text { text: root.text; font-size: 13px; font-weight: 600; color: Theme.level(root.level); vertical-alignment: center; }
+    }
+}
+
+export component Toggle inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> sub;
+    in property <bool> on;
+    in property <bool> enabled: true;
+    callback toggled;
+    spacing: 10px;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        Strong { text: root.title; }
+        if root.sub != "": Small { text: root.sub; }
+    }
+    VerticalLayout {
+        alignment: center;
+        Press {
+            width: 42px; height: 22px;
+            border-radius: 11px;
+            border-width: 1.5px;
+            enabled: root.enabled;
+            background: root.on ? Theme.accent : transparent;
+            border-color: root.on ? Theme.accent : Theme.muted;
+            clicked => { root.toggled(); }
+            Rectangle {
+                x: root.on ? 24px : 5px; y: 4.5px; width: 13px; height: 13px; border-radius: 6.5px;
+                background: root.on ? Theme.on-accent : Theme.muted;
+            }
+        }
+    }
+}
+
+// One value of a few, all visible.
+export component Choice inherits VerticalLayout {
+    in property <string> label;
+    in property <[string]> options;
+    in property <int> current: -1;
+    in property <bool> enabled: true;
+    callback picked(int);
+    spacing: 5px;
+    Small { text: root.label; }
+    HorizontalLayout {
+        alignment: start;
+        spacing: 6px;
+        for o[i] in root.options: Btn {
+            text: o; on: i == root.current; enabled: root.enabled;
+            clicked => { root.picked(i); }
+        }
+    }
+}
+
+export component Slide inherits VerticalLayout {
+    in property <string> label;
+    in property <float> minimum: 0;
+    in property <float> maximum: 100;
+    in property <float> step: 0; // > 0 adds − and + buttons
+    in property <string> unit;
+    in property <bool> rainbow;
+    in-out property <float> value;
+    callback moved(float);    // while dragging
+    callback released(float); // when it settles
+    private property <float> share: (value - minimum) / (maximum - minimum);
+    function put(v: float) { root.value = clamp(v, minimum, maximum); root.moved(root.value); }
+    spacing: 5px;
+    HorizontalLayout {
+        spacing: 8px;
+        Small { text: root.label; horizontal-stretch: 1; }
+        if root.step > 0: Btn { text: "−"; clicked => { root.put(root.value - root.step); root.released(root.value); } }
+        Strong { text: round(root.value) + root.unit; min-width: 58px; horizontal-alignment: right; }
+        if root.step > 0: Btn { text: "+"; clicked => { root.put(root.value + root.step); root.released(root.value); } }
+    }
+    track := Rectangle {
+        height: 22px;
+        Rectangle {
+            height: root.rainbow ? 12px : 4px; border-radius: self.height / 2;
+            background: root.rainbow ? @linear-gradient(90deg, #f00 0%, #ff0 16.7%, #0f0 33.3%, #0ff 50%, #00f 66.7%, #f0f 83.3%, #f00 100%) : Theme.line;
+        }
+        if !root.rainbow: Rectangle { x: 0; height: 4px; border-radius: 2px; width: parent.width * root.share; background: Theme.accent; }
+        Rectangle {
+            x: (parent.width - self.width) * root.share; width: 18px; height: 18px; border-radius: 9px;
+            background: root.rainbow ? hsv(root.value, 1, 1) : Theme.accent; border-width: 3px; border-color: white;
+            drop-shadow-blur: 3px; drop-shadow-color: #00000080;
+        }
+        scope := FocusScope {
+            focus-on-click: false;
+            key-pressed(e) => {
+                if (e.text == Key.LeftArrow || e.text == Key.RightArrow) {
+                    root.put(root.value + (e.text == Key.RightArrow ? 1 : -1) * max(root.step, (root.maximum - root.minimum) / 100));
+                    root.released(root.value);
+                    return accept;
+                }
+                reject
+            }
+            touch := TouchArea {
+                function at() { root.put(root.minimum + (root.maximum - root.minimum) * clamp((self.mouse-x - 9px) / (self.width - 18px), 0, 1)); }
+                pointer-event(e) => {
+                    if (e.kind == PointerEventKind.down) { self.at(); }
+                    if (e.kind == PointerEventKind.up) { root.released(root.value); }
+                }
+                moved => { self.at(); }
+            }
+        }
+        if scope.has-focus: Rectangle { border-radius: 6px; border-width: 2px; border-color: Theme.accent; }
+    }
+}
+
+component Icon inherits Text {
+    in property <string> name;
+    // Windows 11's own icon font, so no icon files are loaded.
+    font-family: "Segoe Fluent Icons";
+    font-size: 18px;
+    color: Theme.ink;
+    vertical-alignment: center;
+    text: name == "headphones" ? "\u{E7F6}" : name == "monitor" ? "\u{E7F4}" : name == "speaker" ? "\u{E7F5}" : "";
+}
+
+component OptionBody inherits HorizontalLayout {
+    in property <Choosable> data;
+    in property <bool> bold;
+    spacing: 10px;
+    if data.icon != "": Icon { name: data.icon; }
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        Body { text: data.title; font-weight: root.bold ? 600 : 400; overflow: elide; }
+        if data.sub != "": Small { text: data.sub; overflow: elide; wrap: no-wrap; }
+    }
+    if data.tag != "": VerticalLayout { alignment: center; Pill { text: data.tag; } }
+}
+
+component OptionRow inherits Press {
+    in property <Choosable> data;
+    in property <bool> selected;
+    enabled: !data.disabled;
+    background: selected || self.hovered ? Theme.hover : transparent;
+    if root.selected: Rectangle { x: 0; width: 3px; height: parent.height - 12px; border-radius: 1.5px; background: Theme.accent; }
+    OptionBody { padding: 8px; padding-left: 12px; data: root.data; bold: root.selected; }
+}
+
+component OptionList inherits Rectangle {
+    in property <[Choosable]> options;
+    in property <int> current;
+    callback picked(int);
+    background: Theme.card;
+    border-width: 1px;
+    border-color: Theme.line;
+    border-radius: 7px;
+    VerticalLayout {
+        padding: 3px;
+        alignment: start;
+        for o[i] in root.options: OptionRow { data: o; selected: i == root.current; clicked => { root.picked(i); } }
+    }
+}
+
+// The one drop-down. `always-open` shows the same list in place.
+export component Select inherits VerticalLayout {
+    in property <string> label;
+    in property <[Choosable]> options;
+    in property <int> current: -1;
+    in property <string> placeholder: "Choose…";
+    in property <bool> always-open;
+    callback picked(int);
+    spacing: 5px;
+    if root.label != "": Small { text: root.label; }
+    if root.always-open: OptionList { options: root.options; current: root.current; picked(i) => { root.picked(i); } }
+    if !root.always-open: Press {
+        background: self.hovered ? Theme.hover : Theme.card;
+        border-width: 1px;
+        border-color: Theme.line;
+        clicked => { popup.show(); }
+        HorizontalLayout {
+            padding: 8px; padding-left: 12px; padding-right: 12px;
+            OptionBody {
+                horizontal-stretch: 1;
+                data: root.current >= 0 && root.current < root.options.length ? root.options[root.current] : { title: root.placeholder };
+            }
+            Icon { font-size: 11px; text: "\u{E70D}"; }
+        }
+        popup := PopupWindow {
+            x: 0; y: parent.height + 3px; width: parent.width; height: min(300px, root.options.length * 36px + 8px);
+            Rectangle {
+                background: Theme.card; border-radius: 7px; border-width: 1px; border-color: Theme.muted;
+                ScrollView {
+                    x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px;
+                    OptionList { width: parent.visible-width; border-width: 0; options: root.options; current: root.current; picked(i) => { root.picked(i); popup.close(); } }
+                }
+            }
+        }
+    }
+}
+
+// Presets, devices, navigation and quick switches.
+export component Tile inherits Rectangle {
+    in property <string> title;
+    in property <string> line1;
+    in property <string> line2;
+    in property <[color]> colors;
+    in property <bool> tall;      // big color block on top (presets)
+    in property <bool> selected;  // outlined
+    in property <bool> filled;    // accent background (a switch that is on)
+    in property <bool> more;      // extra arrow button
+    in property <string> result;
+    in property <int> result-level;
+    callback clicked;
+    callback more-clicked;
+    private property <brush> fg: filled ? Theme.on-accent : Theme.ink;
+    private property <brush> fg2: filled ? Theme.on-accent : Theme.muted;
+    background: filled ? Theme.accent : Theme.card;
+    border-radius: 7px;
+    border-width: 0;
+    clip: true;
+    min-width: 130px;
+    preferred-width: 0; // equal columns whatever the text
+    horizontal-stretch: 1;
+    vertical-stretch: 0;
+    HorizontalLayout {
+        main := Press {
+            horizontal-stretch: 1;
+            border-radius: 7px;
+            background: self.hovered && !root.filled ? Theme.hover : transparent;
+            clicked => { root.clicked(); }
+            VerticalLayout {
+                padding: root.tall ? 0 : 11px;
+                spacing: 3px;
+                if root.colors.length > 0: Rectangle {
+                    height: root.tall ? 42px : 7px;
+                    border-radius: root.tall ? 0 : 3.5px;
+                    clip: true;
+                    HorizontalLayout { for c in root.colors: Rectangle { background: c; } }
+                }
+                VerticalLayout {
+                    padding: root.tall ? 9px : 0; padding-top: root.tall ? 5px : root.colors.length > 0 ? 4px : 0;
+                    spacing: 2px;
+                    HorizontalLayout {
+                        Strong { text: root.title; color: root.fg; horizontal-stretch: 1; overflow: elide; }
+                        if root.result != "": Text { text: root.result; font-size: 13px; color: Theme.level(root.result-level); }
+                    }
+                    if root.line1 != "": Small { text: root.line1; color: root.fg2; wrap: no-wrap; overflow: elide; }
+                    if root.line2 != "": Small { text: root.line2; color: root.fg2; wrap: no-wrap; overflow: elide; }
+                }
+            }
+        }
+        if root.more: Rectangle { width: 1px; background: Theme.line; }
+        if root.more: Press {
+            width: 38px;
+            background: self.hovered && !root.filled ? Theme.hover : transparent;
+            clicked => { root.more-clicked(); }
+            Text { text: "›"; font-size: 18px; color: root.fg; horizontal-alignment: center; vertical-alignment: center; }
+        }
+    }
+    Rectangle { border-radius: 7px; border-width: root.selected ? 2px : 1px; border-color: root.selected || root.filled ? Theme.accent : Theme.line; }
+}
+
+// A problem, shown on the card it affects, with the command that fixes it.
+export component Message inherits Rectangle {
+    in property <string> text;
+    in property <string> command;
+    in property <int> level: 2;
+    background: Theme.level-soft(level);
+    border-radius: 7px;
+    vertical-stretch: 0;
+    VerticalLayout {
+        padding: 10px; spacing: 7px;
+        Small { text: root.text; color: Theme.level(root.level); }
+        if root.command != "": HorizontalLayout {
+            spacing: 10px;
+            cmd := TextInput { text: root.command; read-only: true; font-family: "Consolas"; font-size: 13px; color: Theme.level(root.level); vertical-alignment: center; }
+            Btn { text: "Copy command"; clicked => { cmd.select-all(); cmd.copy(); } }
+        }
+    }
+}

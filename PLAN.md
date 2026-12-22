@@ -197,6 +197,7 @@ Threat model: a personal tool on one PC. The main risks are third-party code run
    - Confirmed on hardware: loading a profile through the SDK re-applies it.
 2. **Mouse:** 8A spike first, then `hidpp.rs` with discovery, DPI, report rate; scripted-transport tests.
 3. **GUI:** Slint window: device list, color picker per zone (throttled), mode dropdown, preset apply; `measure-mem.ps1` within budget.
+   **Started 2026-12-22:** window (Home, Lighting, Audio, Settings) and `--flyout`, built to the design the user saved in the UI constructor (docs/ui/ui-research.md). Slint 1.19 software renderer measured on this PC with the real devices: window 24.4–25.1 MB working set (7 MB private), so right at the 25 MB budget; flyout 20.9 MB (3.9 private); idle CPU ~0%; usually 0.1–0.2 s to appear. Still open: tray icon and hotkeys (T3) that open the flyout, the mirror inside the tray process, and the mouse page (milestone 2).
 4. **Follow-ups** from TODOS.md, in order of value.
 
 **Headset — built 2026-12-22** (TODOS T2, ahead of the mouse): `pcctl headset`, with the
@@ -208,4 +209,4 @@ Threat model: a personal tool on one PC. The main risks are third-party code run
 
 ## Open questions
 - Does a host-mode DPI change survive sleep on the Superlight 2? (8A spike)
-- Slint royalty-free license: confirm it covers this personal use.
+- ~~Slint royalty-free license: confirm it covers this personal use.~~ Its text covers desktop applications if the app shows the AboutSlint widget (it does, in Settings). Read 2026-12-22, not legal advice.

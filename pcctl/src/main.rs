@@ -1,7 +1,7 @@
 use std::process::ExitCode;
 
 use pcctl::audio::log::{self, Output};
-use pcctl::audio::{self, wasapi, AudioIo, Event, MirrorOpts};
+use pcctl::audio::{self, service, wasapi, AudioIo, Event, MirrorOpts};
 use pcctl::hyperx::{Headset, Setting};
 use pcctl::openrgb::{self, Change, Client, Color, Target, DEFAULT_ADDR};
 use pcctl::preset;
@@ -148,27 +148,14 @@ fn run_mirror(opts: &MirrorOpts, out: &mut Output) -> Result<u8, String> {
 }
 
 fn audio_stop() -> Result<u8, String> {
-    if !wasapi::request_stop(wasapi::STOP_EVENT).map_err(|e| e.to_string())? {
-        println!("no audio mirror is running");
-        return Ok(0);
-    }
-    let start = std::time::Instant::now();
-    while start.elapsed() < std::time::Duration::from_secs(5) {
-        // The mirror holds this name until it has released its streams.
-        if wasapi::single_instance(wasapi::MIRROR_MUTEX).map_err(|e| e.to_string())?.is_some() {
-            println!("audio mirror stopped");
-            return Ok(0);
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    Err("asked the audio mirror to stop, but it's still running after 5 s".into())
+    println!("{}", if service::stop()? { "audio mirror stopped" } else { "no audio mirror is running" });
+    Ok(0)
 }
 
 fn audio_autostart(args: &[&str]) -> Result<u8, String> {
-    let entry = &wasapi::AUTOSTART;
     match args {
         [] => {
-            match wasapi::reg_get(entry).map_err(|e| e.to_string())? {
+            match service::autostart()? {
                 Some(command) => {
                     println!("autostart is on:\n  {command}");
                     // A moved or deleted pcctl.exe makes Windows run nothing, silently (2A).
@@ -185,7 +172,7 @@ fn audio_autostart(args: &[&str]) -> Result<u8, String> {
             Ok(0)
         }
         ["--off"] => {
-            if wasapi::reg_remove(entry).map_err(|e| e.to_string())? {
+            if service::disable_autostart()? {
                 println!("autostart is off. A mirror running now keeps running; stop it with `pcctl audio stop`.");
             } else {
                 println!("autostart was already off");
@@ -194,51 +181,28 @@ fn audio_autostart(args: &[&str]) -> Result<u8, String> {
         }
         rest => {
             let opts = MirrorOpts::parse(rest).map_err(|e| format!("{e}\n\n{USAGE}"))?;
-            let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-            let conhost = format!(r"{root}\System32\conhost.exe");
-            if !std::path::Path::new(&conhost).exists() {
-                return Err(format!("{conhost} not found; it's needed to run the mirror without a window"));
-            }
             let exe = std::env::current_exe().map_err(|e| format!("can't find pcctl.exe's own path: {e}"))?;
-            let exe = exe.to_string_lossy().into_owned();
-            let command = audio::autostart_command(&conhost, &exe, &opts);
-            wasapi::reg_set(entry, &command).map_err(|e| e.to_string())?;
+            let command = service::enable_autostart(&exe, &opts)?;
             println!("autostart is on. At every sign-in Windows runs, without a window:\n  {command}");
             println!("Events go to {}.", log::default_path()?.display());
             println!("Turn it off with `pcctl audio autostart --off` (or in Settings > Apps > Startup).");
-            if exe.to_lowercase().contains(r"\target\") {
+            let exe_text = exe.to_string_lossy();
+            if exe_text.to_lowercase().contains(r"\target\") {
                 println!(
-                    "note: {exe} is a build output; `cargo build` replaces it and `cargo clean` deletes it.\n\
+                    "note: {exe_text} is a build output; `cargo build` replaces it and `cargo clean` deletes it.\n\
                      Copy pcctl.exe somewhere stable and run `audio autostart` from there."
                 );
             }
-            start_hidden(&conhost, &exe, &opts)?;
+            // Start it now too, so it works without signing out (2A).
+            if service::start_hidden(&exe, &opts).map_err(|e| format!("autostart is set, but {e}"))? {
+                println!("Started it now, too (stop: `pcctl audio stop`).");
+            } else {
+                println!("An audio mirror is already running; it keeps its old settings until it's restarted\n\
+                          (`pcctl audio stop`, then sign out and in, or run `audio autostart` again).");
+            }
             Ok(0)
         }
     }
-}
-
-/// Start the autostart command now, so it works without signing out (2A). A
-/// mirror that's already running (hidden or in a console) is left alone.
-fn start_hidden(conhost: &str, exe: &str, opts: &MirrorOpts) -> Result<(), String> {
-    if wasapi::single_instance(wasapi::MIRROR_MUTEX).map_err(|e| e.to_string())?.is_none() {
-        println!("An audio mirror is already running; it keeps its old settings until it's restarted\n\
-                  (`pcctl audio stop`, then sign out and in, or run `audio autostart` again).");
-        return Ok(());
-    }
-    use std::os::windows::process::CommandExt;
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
-    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-    std::process::Command::new(conhost)
-        .args(audio::autostart_args(exe, opts))
-        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map_err(|e| format!("autostart is set, but starting the mirror now failed: {e}"))?;
-    println!("Started it now, too (stop: `pcctl audio stop`).");
-    Ok(())
 }
 
 fn connect() -> Result<Client, String> {

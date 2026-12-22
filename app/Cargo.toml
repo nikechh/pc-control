@@ -1,0 +1,20 @@
+[package]
+name = "pc-control"
+version = "0.1.0"
+description = "pc-control window and tray flyout"
+edition.workspace = true
+# Slint needs a newer compiler than pcctl does.
+rust-version = "1.92"
+publish = false
+
+[dependencies]
+pcctl = { path = "../pcctl", version = "0.1.0" }
+serde = { version = "1", features = ["derive"] }
+# Defaults off: CPU renderer only, so no graphics driver is loaded (PLAN.md, 15A).
+# "~": the winit hooks (taskbar, focus) are marked unstable and may change in 1.20.
+slint = { version = "~1.19.1", default-features = false, features = ["std", "compat-1-18", "backend-winit", "renderer-software", "unstable-winit-030"] }
+toml = { version = "0.8", default-features = false, features = ["parse"] }
+windows = { version = "0.101", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+
+[build-dependencies]
+slint-build = "~1.19.1"

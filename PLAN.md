@@ -122,6 +122,7 @@ verify: re-fetch that controller, compare mode + colors ─► mismatch = unveri
 - "Asleep/unreachable" is its own outcome (`mouse: asleep, skipped`), never a silent success (3A).
 - Features via HID++ root/feature lookup. **Verified on this mouse (2026-10-28):** Extended Adjustable DPI `0x2202` (index 9), Extended Report Rate `0x8061` (12), Onboard Profiles `0x8100` (13, currently in onboard mode), Unified Battery `0x1004` (6). It does **not** have `0x2201` or `0x8060`. Always look indexes up at runtime; never hard-code them.
 - **Before any mouse code ships, run a spike (8A):** does a host-mode DPI change survive sleep/power-cycle on this mouse?
+  **Result 2026-12-22** (`pcctl/examples/mouse_spike.rs`): no. Host mode and DPI were lost after switching the mouse off for 23 s, and after leaving it alone for about 30 min; it came back in onboard mode at 800 DPI. Pauses of a few seconds without answers kept them. So something must reapply them (the tray, T3), or they must go into onboard memory (T4).
   - Survives → simple host-mode writes, apply-and-exit holds.
   - Reverts → choose between onboard-profile writes (TODOS T4) or a tiny watcher (TODOS T3). Not decided until the spike runs.
 
@@ -213,5 +214,5 @@ Threat model: a personal tool on one PC. The main risks are third-party code run
 [PLAN-audio-mirror.md](PLAN-audio-mirror.md); deferred work in TODOS T10–T12.
 
 ## Open questions
-- Does a host-mode DPI change survive sleep on the Superlight 2? (8A spike)
+- Does a host-mode DPI change survive sleep on the Superlight 2? (8A spike) **No**, see "Mouse".
 - ~~Slint royalty-free license: confirm it covers this personal use.~~ Its text covers desktop applications if the app shows the AboutSlint widget (it does, in Settings). Read 2026-12-22, not legal advice.

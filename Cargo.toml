@@ -4,10 +4,14 @@ resolver = "2"
 
 [workspace.package]
 edition = "2021"
-rust-version = "1.80"
+rust-version = "1.85"
 
 [profile.release]
 lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# The audio drift tests simulate an hour of playback; unoptimized they take ~1 min.
+[profile.test]
+opt-level = 2

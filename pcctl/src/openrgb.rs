@@ -343,7 +343,7 @@ pub fn resolve(
     let found: Vec<usize> = controllers
         .iter()
         .enumerate()
-        .filter(|(_, c)| c.device_type == target.device_type() && location.map_or(true, |l| c.location == l))
+        .filter(|(_, c)| c.device_type == target.device_type() && location.is_none_or(|l| c.location == l))
         .map(|(i, _)| i)
         .collect();
     match found.as_slice() {

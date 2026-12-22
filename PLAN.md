@@ -8,9 +8,14 @@ the review; security items are S1–S8. Deferred work lives in [TODOS.md](TODOS.
 
 ## Goals
 - Switch lighting (RAM, GPU, motherboard) and mouse settings together via presets, without vendor software.
+- Play the same sound on a second output (HyperX + MAG monitor) without Voicemeeter or
+  SteelSeries GG: `pcctl audio mirror`, see [PLAN-audio-mirror.md](PLAN-audio-mirror.md).
 - **Primary constraint: minimal memory / CPU.** No Electron, no Tauri/webview, no async runtime.
 - Budget: 0 MB of our own when closed; < 25 MB with the GUI open (measured, 15A).
   Accepted resident cost: OpenRGB service ~31 MB (see TODOS T1).
+  The audio mirror is the one opt-in process that keeps running, and only while you
+  want it: ~2 MB private / ~11 MB working set (mostly shared Windows audio DLLs),
+  < 1% of one core while playing, ~0.2% idle, and it never blocks sleep (Idle mode).
 - Baseline being replaced: G HUB ~280 MB + NGENUITY helper ~85 MB.
 
 ## Non-goals
@@ -30,7 +35,7 @@ the review; security items are S1–S8. Deferred work lives in [TODOS.md](TODOS.
 | OpenRGB | 1.1 (`8e16de2`), LocalSystem service, SDK on `127.0.0.1:6742`, reachable without admin. Installer hash matches the official release (S1). |
 | PawnIO | 2.2.0, driver signed by Microsoft WHCP, installer signed by namazso. RAM detected: 2 zones x 10 LEDs, SMBus 0x59/0x5B. GPU (1 LED) and ASUS board also exposed. |
 | Proven | Own SDK client prototype set both RAM sticks to solid blue |
-| Toolchain | Rust 1.99.1 stable MSVC, VS 2022 Build Tools |
+| Toolchain | Rust 1.99.1 stable MSVC, VS 2022 Build Tools. Minimum supported Rust: 1.85 (required by the `windows` crate since 2026-12-22) |
 
 ## Step 0 — no code
 1. ~~Save lighting profiles in the OpenRGB GUI; enable `service_startup_profile`~~ **Done 2026-10-28:** profile `default` saved by the service in `service_config\profiles`, startup profile enabled, log confirms it loads at service start.
@@ -44,25 +49,30 @@ the review; security items are S1–S8. Deferred work lives in [TODOS.md](TODOS.
 pc-control/
 ├── Cargo.toml          workspace; Cargo.lock committed (S4)
 ├── deny.toml           cargo-deny: advisories, licenses, sources (S4)
+├── PLAN-audio-mirror.md  audio mirror design + review decisions
 ├── pcctl/              library + console binary  → pcctl.exe          (4A)
+│   ├── build.rs        delay-loads the COM/audio DLLs (lighting commands don't map them)
 │   ├── src/
 │   │   ├── lib.rs
 │   │   ├── openrgb.rs  sync std-only SDK client (5A codec, 2A, 6A, 17A)
 │   │   ├── hidpp.rs    Logitech HID++ 2.0 over a Transport trait (3A, 10A)
 │   │   ├── preset.rs   TOML preset: OpenRGB profile name + mouse settings
 │   │   ├── report.rs   per-device outcome + exit code (3A, 7A)
-│   │   └── main.rs     list / set / apply <preset>
+│   │   ├── audio.rs    audio mirror: options, name matching, HRESULT table, AudioIo trait
+│   │   ├── audio/      drift.rs (pure pump), mirror.rs (state machine), wasapi.rs (unsafe)
+│   │   └── main.rs     list / set / apply <preset> / audio list / audio mirror
 │   └── tests/
 │       ├── fixtures/   bytes captured from the real devices (serials stripped, S8)
-│       └── *.rs        fake OpenRGB server, scripted HID transport
+│       └── *.rs        fake OpenRGB server, scripted HID transport, fake AudioIo
 ├── app/                Slint GUI binary → pc-control.exe (thin, 12A)
 │   └── TESTING.md      manual visual checklist
 └── scripts/
-    └── measure-mem.ps1 peak + idle working set (15A)
+    └── measure-mem.ps1 peak + idle working set (15A), average CPU
 ```
 
-No shared `Device` trait: the devices have no common shape. The only new abstraction is
-`Transport` (`write` / `read_timeout`), which exists so HID++ logic can be tested (10A).
+No shared `Device` trait: the devices have no common shape. The only new abstractions are
+`Transport` (`write` / `read_timeout`), which exists so HID++ logic can be tested (10A),
+and `AudioIo`, which does the same for the audio mirror's state machine.
 
 ### Data flow
 ```
@@ -77,6 +87,10 @@ pcctl.exe ──┤                    pcctl (lib)                              
             │                                                              │
             │  report.rs ◄── per-device results (ok │ skipped │ unverified │ error)
             └──────────────────────────────────────────────────────────────┘
+
+pcctl.exe audio mirror (runs until Ctrl+C; details in PLAN-audio-mirror.md):
+  default output (HyperX) ──WASAPI loopback──► drift.rs pump ──WASAPI render──► MAG 274QRFW
+                                  mirror.rs state machine over AudioIo (wasapi.rs)
 ```
 
 ### OpenRGB client (`openrgb.rs`)
@@ -168,7 +182,7 @@ Threat model: a personal tool on one PC. The main risks are third-party code run
 | S3 | OpenRGB SDK is unauthenticated: never change `default_host` from `127.0.0.1`; our client treats replies as untrusted (size caps, bounds checks, fuzz tests). |
 | S4 | `Cargo.lock` committed; minimal dependencies; `cargo deny check` (advisories, licenses incl. GPL, sources) before each milestone; verify crate names before adding. |
 | S5 | Build from source. No prebuilt downloads until releases have checksums + artifact attestations (TODOS T7). |
-| S6 | Our binaries never run elevated; autostart via Startup folder or non-elevated scheduled task. |
+| S6 | Our binaries never run elevated; autostart via Startup folder, a per-user `HKCU\…\Run` value (`pcctl audio autostart`) or a non-elevated scheduled task. |
 | S7 | Open only allow-listed HID devices/interfaces (`046d:c54d` HID++ vendor interface, later `03f0:05b7`); never implement firmware-update commands. |
 | S8 | `.gitignore` for build output and captures; serials stripped from fixtures; repo/account hardening in TODOS T6. |
 
@@ -182,6 +196,10 @@ Threat model: a personal tool on one PC. The main risks are third-party code run
 2. **Mouse:** 8A spike first, then `hidpp.rs` with discovery, DPI, report rate; scripted-transport tests.
 3. **GUI:** Slint window: device list, color picker per zone (throttled), mode dropdown, preset apply; `measure-mem.ps1` within budget.
 4. **Follow-ups** from TODOS.md, in order of value.
+
+**Audio mirror — built 2026-12-22** (outside the milestone order, by request):
+`pcctl audio list | mirror`. Plan, review decisions and results in
+[PLAN-audio-mirror.md](PLAN-audio-mirror.md); deferred work in TODOS T10–T12.
 
 ## Open questions
 - Does a host-mode DPI change survive sleep on the Superlight 2? (8A spike)
